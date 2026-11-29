@@ -1700,6 +1700,134 @@ static void test_t12_22_iocr_reference(void)
     expect_iocr_refs(1, 2, "t12-22 IOCRReference 1/2 still echoed");
 }
 
+/* A20261007-1. IOCRTagHeader is at body offset 30 (after DataHoldFactor
+ * at 28). AlarmCRTagHeaderHigh/Low are at body offsets 16 and 18.
+ * A block shorter than the field is not this check. SCF 32 × RR 16 is
+ * 16 ms, above cycle_us, so a tag reject is not a cycle reject. */
+static void fill_iocr_tag(uint8_t *b, uint16_t iocr_type, uint16_t frame_id,
+                          uint16_t tag)
+{
+    memset(b, 0, 32);
+    pn_wr_be16(b + 0, iocr_type);
+    pn_wr_be16(b + 2, iocr_type == PN_IOCR_INPUT ? 1 : 2);
+    pn_wr_be16(b + 4, PN_ETHTYPE_PN);
+    pn_wr_be16(b + 10, 40);
+    pn_wr_be16(b + 12, frame_id);
+    pn_wr_be16(b + 14, 32);
+    pn_wr_be16(b + 16, 16);
+    pn_wr_be16(b + 26, 3);
+    pn_wr_be16(b + 28, 3);
+    pn_wr_be16(b + 30, tag);
+}
+
+static void fill_alarm_tags(uint8_t *al, uint16_t high, uint16_t low)
+{
+    memset(al, 0, 20);
+    pn_wr_be16(al + 0, 1);
+    pn_wr_be16(al + 2, PN_ETHTYPE_PN);
+    pn_wr_be16(al + 8, 1);
+    pn_wr_be16(al + 10, 3);
+    pn_wr_be16(al + 12, 1);
+    pn_wr_be16(al + 14, 200);
+    pn_wr_be16(al + 16, high);
+    pn_wr_be16(al + 18, low);
+}
+
+static size_t build_connect_tags(uint8_t *pdu, uint16_t in_tag, uint16_t out_tag,
+                                 int with_alarm, uint16_t alarm_high,
+                                 uint16_t alarm_low)
+{
+    uint8_t blocks[256];
+    size_t bn = 0;
+    uint8_t ar[26];
+    memset(ar, 0, sizeof(ar));
+    pn_wr_be16(ar, 0x0001);
+    fill_aruuid(ar + 2);
+    pn_wr_be16(ar + 18, 1);
+    bn += wr_block(blocks + bn, PN_BLOCK_AR_REQ, ar, sizeof(ar));
+
+    uint8_t in_cr[32];
+    uint8_t out_cr[32];
+    fill_iocr_tag(in_cr, PN_IOCR_INPUT, 0x8001, in_tag);
+    fill_iocr_tag(out_cr, PN_IOCR_OUTPUT, 0x8002, out_tag);
+    bn += wr_block(blocks + bn, PN_BLOCK_IOCR_REQ, in_cr, sizeof(in_cr));
+    bn += wr_block(blocks + bn, PN_BLOCK_IOCR_REQ, out_cr, sizeof(out_cr));
+    if (with_alarm) {
+        uint8_t al[20];
+        fill_alarm_tags(al, alarm_high, alarm_low);
+        bn += wr_block(blocks + bn, PN_BLOCK_ALARMCR_REQ, al, sizeof(al));
+    }
+    uint8_t stub[384];
+    size_t sn = ndr_wrap(stub, blocks, bn);
+    return wrap_rpc(pdu, 0, stub, sn);
+}
+
+static void expect_tag_reject(uint16_t in_tag, uint16_t out_tag, int with_alarm,
+                              uint16_t alarm_high, uint16_t alarm_low,
+                              uint32_t want, const char *what)
+{
+    pn_stack_t *s = make_stack();
+    expect(s != NULL, what);
+    if (!s) {
+        return;
+    }
+    uint8_t pdu[512];
+    uint8_t resp[1024];
+    size_t rlen = 0;
+    size_t plen = build_connect_tags(pdu, in_tag, out_tag, with_alarm,
+                                     alarm_high, alarm_low);
+    int rc = pn_rpc_handle(s, pdu, plen, resp, sizeof(resp), &rlen, 0x0a000001);
+    if (rc != 0 || pn_stack_ar_up(s) != 0 || rlen != 100) {
+        fprintf(stderr,
+                "FAIL: %s connect rc=%d ar=%d rlen=%zu (want rc=0 ar=0 rlen=100)\n",
+                what, rc, s ? pn_stack_ar_up(s) : -1, rlen);
+        g_fail = 1;
+    }
+    if (rlen >= 84) {
+        /* LE drep: PNIOStatus is a drep integer. DB 81 02 11 is bytes
+         * 11 02 81 DB. */
+        expect_u32(pn_rd_le32(resp + 80), want, what);
+    }
+    pn_stack_destroy(s);
+}
+
+static void test_a20261007_1_connect_tag_header(void)
+{
+    pn_stack_t *s = make_stack();
+    expect(s != NULL, "tag standard create");
+    if (s) {
+        uint8_t pdu[512];
+        uint8_t resp[1024];
+        size_t rlen = 0;
+        size_t plen = build_connect_tags(pdu, 0xC000, 0xC000, 1, 0xC000, 0xA000);
+        int rc = pn_rpc_handle(s, pdu, plen, resp, sizeof(resp), &rlen,
+                               0x0a000001);
+        expect(rc == 0 && pn_stack_ar_up(s) == 1, "standard tags accepted");
+        if (rlen >= 84) {
+            expect_u32(pn_rd_le32(resp + 80), 0, "standard tags PNIOStatus");
+        }
+        pn_stack_destroy(s);
+    }
+
+    /* IOCRTagHeader VID != 0 or priority != 6 → DB 81 02 11. */
+    expect_tag_reject(0xA000, 0xC000, 0, 0, 0, 0xDB810211u,
+                      "IOCR prio 5 DB 81 02 11");
+    expect_tag_reject(0xC001, 0xC000, 0, 0, 0, 0xDB810211u,
+                      "IOCR VID 1 DB 81 02 11");
+    expect_tag_reject(0xC000, 0xA000, 0, 0, 0, 0xDB810211u,
+                      "output IOCR prio 5 DB 81 02 11");
+    /* AlarmCRTagHeaderHigh VID != 0 or priority != 6 → DB 81 04 0B. */
+    expect_tag_reject(0xC000, 0xC000, 1, 0xA000, 0xA000, 0xDB81040Bu,
+                      "alarm high prio 5 DB 81 04 0B");
+    expect_tag_reject(0xC000, 0xC000, 1, 0xC001, 0xA000, 0xDB81040Bu,
+                      "alarm high VID 1 DB 81 04 0B");
+    /* AlarmCRTagHeaderLow VID != 0 or priority != 5 → DB 81 04 0C. */
+    expect_tag_reject(0xC000, 0xC000, 1, 0xC000, 0xC000, 0xDB81040Cu,
+                      "alarm low prio 6 DB 81 04 0C");
+    expect_tag_reject(0xC000, 0xC000, 1, 0xC000, 0xA001, 0xDB81040Cu,
+                      "alarm low VID 1 DB 81 04 0C");
+}
+
 int main(void)
 {
     test_t12_22_iocr_reference();
@@ -1714,6 +1842,7 @@ int main(void)
     test_t12_3_rw_res_headers_and_write_data();
     test_connect_response_ndr_pniostatus();
     test_connect_error_ndr_pniostatus();
+    test_a20261007_1_connect_tag_header();
     test_write_short_block();
     test_ar_ownership();
     test_ndr_huge_args_len();

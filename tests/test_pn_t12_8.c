@@ -3,9 +3,9 @@
  * TCI is a fixed value, not a copy of the Connect header:
  *   RTC1 and Alarm High  0xC000 (PCP 6, VID 0)
  *   Alarm Low            0xA000 (PCP 5, VID 0)
- * A missing block or TCI 0 still carries that tag. A Connect value
- * such as 0xE005 is not put on the wire (Connect rejection of a bad
- * tag header is outside this test).
+ * A missing IOCR or AlarmCR block still carries that tag. A
+ * non-standard tag header is rejected at Connect (A20261007-1) and
+ * is not put on the wire.
  * T12-7 pads a tagged 32-byte input (C_SDU 33) to C_SDU 36, so the
  * RTC1 frame without FCS is 60 octets. Alarm FrameIDs are outside
  * the RTC1 range and stay unpadded.
@@ -247,9 +247,9 @@ static void test_rtc1_input_tag_pcp6(void)
         return;
     }
     uint8_t pdu[512];
-    /* Output CR header is PCP 5. RTC1 still uses the fixed PCP 6 / VID 0
-     * tag; the output CR header is not copied. */
-    size_t plen = build_connect(pdu, 1, 0xC000, 0xA000, 0, 0, 0);
+    /* Both CR headers are PCP 6 / VID 0. An output header of PCP 5 is
+     * rejected (A20261007-1). TX TCI is still the fixed 0xC000. */
+    size_t plen = build_connect(pdu, 1, 0xC000, 0xC000, 0, 0, 0);
     if (!connect_ok(s, pdu, plen, "rtc1 pcp6")) {
         pn_stack_destroy(s);
         return;
@@ -260,25 +260,37 @@ static void test_rtc1_input_tag_pcp6(void)
     pn_stack_destroy(s);
 }
 
-static void test_rtc1_ignores_connect_tci(void)
+static void expect_connect_rejected(const char *what, int with_iocr,
+                                    uint16_t in_tag, uint16_t out_tag,
+                                    int with_alarm, uint16_t alarm_high,
+                                    uint16_t alarm_low, uint32_t want)
 {
     pn_stack_t *s = make_stack();
-    expect(s != NULL, "rtc1 fixed create");
+    expect(s != NULL, what);
     if (!s) {
         return;
     }
     uint8_t pdu[512];
-    /* PCP 7, VID 5 in Connect. TX TCI stays the fixed 0xC000. */
-    size_t plen = build_connect(pdu, 1, 0xE005, 0xC000, 0, 0, 0);
-    if (!connect_ok(s, pdu, plen, "rtc1 fixed")) {
-        pn_stack_destroy(s);
-        return;
+    size_t plen = build_connect(pdu, with_iocr, in_tag, out_tag, with_alarm,
+                                alarm_high, alarm_low);
+    uint8_t resp[1024];
+    size_t rlen = 0;
+    int rc = pn_rpc_handle(s, pdu, plen, resp, sizeof(resp), &rlen, 0x0a000001);
+    uint32_t status = (rlen >= 84) ? pn_rd_le32(resp + 80) : 0xffffffffu;
+    if (rc != 0 || pn_stack_ar_up(s) != 0 || status != want) {
+        fprintf(stderr,
+                "FAIL: %s connect rc=%d ar=%d status=0x%08x want=0x%08x\n",
+                what, rc, pn_stack_ar_up(s), status, want);
+        g_fail = 1;
     }
-    tx_reset();
-    pn_rt_send_if_due(s);
-    expect_tagged("RTC1 ignores Connect TCI 0xE005", 0xC000, 0x8001,
-                  k_rtc1_tagged);
     pn_stack_destroy(s);
+}
+
+static void test_rtc1_bad_iocr_tag_rejected(void)
+{
+    /* PCP 7, VID 5. Connect is refused, so there is no RTC1 to tag. */
+    expect_connect_rejected("RTC1 Connect TCI 0xE005", 1, 0xE005, 0xC000, 0, 0,
+                            0, 0xDB810211u);
 }
 
 static void test_rtc1_without_iocr_still_tagged(void)
@@ -300,23 +312,10 @@ static void test_rtc1_without_iocr_still_tagged(void)
     pn_stack_destroy(s);
 }
 
-static void test_rtc1_zero_tag_still_tagged(void)
+static void test_rtc1_zero_tag_rejected(void)
 {
-    pn_stack_t *s = make_stack();
-    expect(s != NULL, "rtc1 zero create");
-    if (!s) {
-        return;
-    }
-    uint8_t pdu[512];
-    size_t plen = build_connect(pdu, 1, 0x0000, 0x0000, 0, 0, 0);
-    if (!connect_ok(s, pdu, plen, "rtc1 zero")) {
-        pn_stack_destroy(s);
-        return;
-    }
-    tx_reset();
-    pn_rt_send_if_due(s);
-    expect_tagged("RTC1 IOCRTagHeader 0", 0xC000, 0x8001, k_rtc1_tagged);
-    pn_stack_destroy(s);
+    expect_connect_rejected("RTC1 IOCRTagHeader 0", 1, 0x0000, 0x0000, 0, 0, 0,
+                            0xDB810211u);
 }
 
 static void test_alarm_low_pcp5_high_from_header(void)
@@ -372,42 +371,22 @@ static void test_alarm_without_header_still_tagged(void)
     pn_stack_destroy(s);
 }
 
-static void test_alarm_ignores_connect_tci(void)
+static void test_alarm_bad_tag_rejected(void)
 {
-    pn_stack_t *s = make_stack();
-    expect(s != NULL, "alarm fixed create");
-    if (!s) {
-        return;
-    }
-    uint8_t pdu[512];
-    /* Non-zero headers that are not the fixed PCP 6 / PCP 5 values. */
-    size_t plen = build_connect(pdu, 1, 0xC000, 0xC000, 1, 0xE005, 0x0000);
-    if (!connect_ok(s, pdu, plen, "alarm fixed")) {
-        pn_stack_destroy(s);
-        return;
-    }
-    tx_reset();
-    int rc = pn_stack_send_alarm_ex(s, PN_FRAMEID_ALARM_LOW);
-    expect(rc == 0, "alarm low send ignores Connect TCI");
-    expect_tagged("Alarm Low ignores Connect TCI 0", 0xA000,
-                  PN_FRAMEID_ALARM_LOW, k_alarm_tagged);
-    tx_reset();
-    rc = pn_stack_send_alarm_ex(s, PN_FRAMEID_ALARM_HIGH);
-    expect(rc == 0, "alarm high send ignores Connect TCI");
-    expect_tagged("Alarm High ignores Connect TCI 0xE005", 0xC000,
-                  PN_FRAMEID_ALARM_HIGH, k_alarm_tagged);
-    pn_stack_destroy(s);
+    /* High is checked first: 0xE005 → DB 81 04 0B. Low 0 would be 0C. */
+    expect_connect_rejected("Alarm Connect TCI high 0xE005 low 0", 1, 0xC000,
+                            0xC000, 1, 0xE005, 0x0000, 0xDB81040Bu);
 }
 
 int main(void)
 {
     test_rtc1_input_tag_pcp6();
-    test_rtc1_ignores_connect_tci();
+    test_rtc1_bad_iocr_tag_rejected();
     test_rtc1_without_iocr_still_tagged();
-    test_rtc1_zero_tag_still_tagged();
+    test_rtc1_zero_tag_rejected();
     test_alarm_low_pcp5_high_from_header();
     test_alarm_without_header_still_tagged();
-    test_alarm_ignores_connect_tci();
+    test_alarm_bad_tag_rejected();
     if (g_fail) {
         fprintf(stderr, "test_pn_t12_8: FAILED\n");
         return 1;
