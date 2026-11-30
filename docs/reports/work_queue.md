@@ -164,6 +164,9 @@
 | 140 | A20261122-5 | `cycle_ms` 가 0·음수·소수·문자열이어도 열리고 `fb_health.cycle_ms` 가 실제 주기와 다름 (낮음) | `core/`, `tests/` | 없음 | 보고서 [audits/20261122-core.md](audits/20261122-core.md). 담당자 결정 (2026-11-22): 경고 후 8 로 연다 (`fb_health` 도 8), 소수·문자열·1 미만 같은 규칙 ([audits/20261122-owner-decisions.md](audits/20261122-owner-decisions.md)) |
 | 141 | A20261122-6 | `config/config.schema.json` 에 `cycle_warn_us` 없음 (T7 이후 코어가 읽음) (낮음) | `config/` | 없음 | 출처 #227 제안 3. 보고서 [audits/20261122-core.md](audits/20261122-core.md) "11단계 제안 선별" |
 | 142 | A20261125-1 | CTT `dcp_get` 이 Identify 형식 `FF FF 00 00` 을 Get 에 보내고, 스택이 Get 의 All selector 를 Identify 블록으로 펼침 (CTT·스택이 비표준 형식 공유, p-net 은 skip) | `tools/ctt/`, `stacks/profinet/`, `tests/` | 없음 | 출처 #238 제안 2, #226 확인 요청 답. 보고서 [audits/20261125-pn-dcp-get-followups.md](audits/20261125-pn-dcp-get-followups.md). CTT 와 스택을 한 PR 에서 함께 |
+| 143 | A20261129-1 | PN DCP Get/Set 을 멀티캐스트 목적지 `01:0E:CF:00:00:00` 로 받아 적용 — 한 프레임 (무서명, 또는 다른 장치에 보낸 서명 Set) 으로 세그먼트 전 장치 이름·IP 변경·공장 초기화 (높음) | `stacks/profinet/`, `tests/` | 없음 | 보고서 [audits/20261129-security.md](audits/20261129-security.md). p-net `pf_dcp_check_destination_address`. 오라클 추가 후보 |
+| 144 | A20261129-2 | EIP poll 예산이 늘 0번 슬롯부터 — 유휴 TCP 8개 (IP 2개) / TLS 4개 (IP 1개) 뒤 연결은 서비스 안 됨 (높음) | `stacks/ethernetip/`, `tests/` | 없음 | 보고서 [audits/20261129-security.md](audits/20261129-security.md). TCP·TLS 둘 다 |
+| 145 | A20261129-3 | PN RPC 소유자 IP 검사가 출발지 0.0.0.0 을 검사 생략으로 받음 — 0.0.0.0→255.255.255.255 로 남의 AR Release/Write/Control (중간) | `stacks/profinet/`, `tests/` | 없음 | 보고서 [audits/20261129-security.md](audits/20261129-security.md). 실제 UDP 경로만, mock 예외는 별도 표시로 |
 
 ## v0.2.0 릴리스 게이트
 
