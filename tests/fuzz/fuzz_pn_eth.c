@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FUZZ_IN  32
@@ -135,6 +136,8 @@ static void do_connect(pn_stack_t *s, int hmac)
     pn_wr_be16(iocr_out + 16, 8);
     pn_wr_be16(iocr_out + 26, 3);
     pn_wr_be16(iocr_out + 28, 3);
+    /* IOCRTagHeader: PCP 6 / VID 0. Zero is rejected (A20261007-1). */
+    pn_wr_be16(iocr_out + 30, 0xC000);
     bn += wr_block(blocks + bn, PN_BLOCK_IOCR_REQ, iocr_out, sizeof(iocr_out));
 
     uint8_t iocr_in[18];
@@ -142,6 +145,10 @@ static void do_connect(pn_stack_t *s, int hmac)
     pn_wr_be16(iocr_in, PN_IOCR_INPUT);
     pn_wr_be16(iocr_in + 10, (uint16_t)(FUZZ_IN + 1));
     pn_wr_be16(iocr_in + 12, 0x8001);
+    /* Same clock as the output CR. SCF 0 is rejected (DB 81 02 0A)
+     * before the tag header is read, so the seed never reached an AR. */
+    pn_wr_be16(iocr_in + 14, 32);
+    pn_wr_be16(iocr_in + 16, 8);
     bn += wr_block(blocks + bn, PN_BLOCK_IOCR_REQ, iocr_in, sizeof(iocr_in));
 
     if (hmac) {
@@ -186,6 +193,11 @@ static void ensure_ar(pn_stack_t *s, int hmac)
 {
     if (!pn_stack_ar_up(s)) {
         do_connect(s, hmac);
+    }
+    /* Canonical Connect must come up. A zero IOCRTagHeader is rejected
+     * (A20261007-1) and would otherwise leave every AR mode dark. */
+    if (s && !pn_stack_ar_up(s)) {
+        abort();
     }
 }
 

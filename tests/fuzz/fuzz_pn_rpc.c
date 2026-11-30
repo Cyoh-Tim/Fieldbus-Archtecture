@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FUZZ_IN  32
@@ -249,6 +250,8 @@ static size_t build_connect_blocks(uint8_t *blocks, size_t cap, int with_hmac,
     pn_wr_be16(iocr_out + 16, rr);
     pn_wr_be16(iocr_out + 26, 3);
     pn_wr_be16(iocr_out + 28, dhold);
+    /* IOCRTagHeader: PCP 6 / VID 0. Zero is rejected (A20261007-1). */
+    pn_wr_be16(iocr_out + 30, 0xC000);
     bn += wr_block(blocks + bn, PN_BLOCK_IOCR_REQ, iocr_out, sizeof(iocr_out));
 
     uint8_t alarm[8];
@@ -315,6 +318,12 @@ static void ensure_ar(pn_stack_t *s, int hmac)
         return;
     }
     do_connect(s, hmac, 0, NULL, 0);
+    /* The canonical seed must establish an AR. A zero IOCRTagHeader
+     * used to be accepted; A20261007-1 rejects it and this would
+     * otherwise keep running the AR modes with no AR. */
+    if (!pn_stack_ar_up(s)) {
+        abort();
+    }
 }
 
 static void do_write(pn_stack_t *s, uint16_t index, const uint8_t *data,
