@@ -492,8 +492,6 @@ def test_eds_port_entry_format():
     int(port[3], 0)
 
 
-@known_defect("A20261011-1", "Param1 의 링크 경로가 크기 6, 경로 0 이다 (EPATH 문자열 아님). 사양: 크기 = 경로 바이트 수, "
-              "링크가 없으면 둘 다 비움 (OpENer 샘플 EDS `,,`)")
 def test_eds_param_link_path_consistent():
     params = eds_file()["Params"]
     assert params

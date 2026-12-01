@@ -24,7 +24,7 @@ Class1 = EtherNet/IP;
 [Params]
 Param1 =
     0,                  $ first field shall equal 0
-    6,0,                $ assembly link path size/path (placeholder)
+    ,,                  $ link path size, link path (none)
     0x0000,             $ descriptor
     0xC7,               $ data type = UINT
     2,                  $ data size in bytes
