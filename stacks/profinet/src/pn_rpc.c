@@ -1345,13 +1345,21 @@ static void queue_app_ready(pn_stack_t *s)
  * A second controller while an AR is up uses PN_PNIO_ERR_NO_AR_RESOURCES
  * (IODConnectRes / PNIO / CMRPC / Out of AR resources). Security
  * verification failure and block-parse failure still pass
- * PN_PNIO_ERR_LEGACY (0x81000000). Cycle rejects use the IOCR codes below. */
+ * PN_PNIO_ERR_LEGACY (0x81000000). Cycle rejects use the IOCR codes below.
+ * Tag-header rejects use PN_PNIO_ERR_IOCR_TAG and the alarm tag codes. */
 #define PN_PNIO_ERR_LEGACY  (0x81u << 24)
 #define PN_PNIO_ERR_NO_AR_RESOURCES 0xDB814004u
 /* ErrorCode2 10 = GatingCycle / SendClockFactor (Wireshark pn_io_error_code2_pnio_2). */
 #define PN_PNIO_ERR_IOCR_SCF 0xDB81020Au
 /* ErrorCode2 11 = ReductionRatio, including a period below cycle_us. */
 #define PN_PNIO_ERR_IOCR_RR  0xDB81020Bu
+/* ErrorCode2 17 = IOCRTagHeader. VID must be 0 and priority 6. */
+#define PN_PNIO_ERR_IOCR_TAG 0xDB810211u
+/* AlarmCRBlockReq. ErrorCode2 is decimal (Wireshark pn_io_error_code2_pnio_4):
+ * 11 = AlarmCRTagHeaderHigh (VID 0, priority 6),
+ * 12 = AlarmCRTagHeaderLow (VID 0, priority 5). */
+#define PN_PNIO_ERR_ALARM_TAG_HIGH 0xDB81040Bu
+#define PN_PNIO_ERR_ALARM_TAG_LOW  0xDB81040Cu
 /* PNIORW invalid index. ErrorDecode 0x80, ErrorCode1 0xB0, ErrorCode2 0.
  * Read ErrorCode 0xDE, write ErrorCode 0xDF. */
 #define PN_PNIO_ERR_READ_INDEX  0xDE80B000u
@@ -1432,6 +1440,61 @@ static int check_input_iocr_min(uint16_t type, const uint8_t *body,
                  "PNIOStatus DB 81 02 0B",
                  sc, rr, c->min_us);
         return 0;
+    }
+    return 0;
+}
+
+/* 802.1Q TCI: PCP is bits 15..13, VID is bits 11..0. DEI (bit 12) is
+ * not part of this check (p-net vlan_id / user_priority). */
+static int tag_pcp_vid_ok(uint16_t tag, unsigned want_pcp)
+{
+    unsigned pcp = (unsigned)((tag >> 13) & 7u);
+    unsigned vid = (unsigned)(tag & 0x0fffu);
+    return pcp == want_pcp && vid == 0u;
+}
+
+/* IOCRTagHeader is body+30 (after DataHoldFactor at 28) when the block
+ * is long enough to carry it. AlarmCRTagHeaderHigh is body+16 and
+ * AlarmCRTagHeaderLow is body+18. A shorter block omits the field and
+ * is not rejected here. */
+static int check_connect_tag_headers(uint16_t type, const uint8_t *body,
+                                    uint16_t blen, void *u)
+{
+    uint32_t *err = u;
+    if (*err != 0) {
+        return 0;
+    }
+    if (type == PN_BLOCK_IOCR_REQ && blen >= 32) {
+        uint16_t tag = pn_rd_be16(body + 30);
+        if (!tag_pcp_vid_ok(tag, 6)) {
+            *err = PN_PNIO_ERR_IOCR_TAG;
+            LOG_WARN("pn_rpc",
+                     "Connect rejected: IOCRTagHeader 0x%04x "
+                     "(want PCP 6 VID 0) PNIOStatus DB 81 02 11",
+                     (unsigned)tag);
+        }
+        return 0;
+    }
+    if (type == PN_BLOCK_ALARMCR_REQ && blen >= 18) {
+        uint16_t high = pn_rd_be16(body + 16);
+        if (!tag_pcp_vid_ok(high, 6)) {
+            *err = PN_PNIO_ERR_ALARM_TAG_HIGH;
+            LOG_WARN("pn_rpc",
+                     "Connect rejected: AlarmCRTagHeaderHigh 0x%04x "
+                     "(want PCP 6 VID 0) PNIOStatus DB 81 04 0B",
+                     (unsigned)high);
+            return 0;
+        }
+        if (blen >= 20) {
+            uint16_t low = pn_rd_be16(body + 18);
+            if (!tag_pcp_vid_ok(low, 5)) {
+                *err = PN_PNIO_ERR_ALARM_TAG_LOW;
+                LOG_WARN("pn_rpc",
+                         "Connect rejected: AlarmCRTagHeaderLow 0x%04x "
+                         "(want PCP 5 VID 0) PNIOStatus DB 81 04 0C",
+                         (unsigned)low);
+            }
+        }
     }
     return 0;
 }
@@ -1583,6 +1646,11 @@ int pn_rpc_handle(pn_stack_t *s, const uint8_t *pdu, size_t len, uint8_t *resp,
         (void)walk_blocks(blocks, blen, check_input_iocr_min, &min_ck);
         if (min_ck.err != 0) {
             return reply_pnio_err(pdu, resp, cap, out_len, stub_out, min_ck.err, be);
+        }
+        uint32_t tag_err = 0;
+        (void)walk_blocks(blocks, blen, check_connect_tag_headers, &tag_err);
+        if (tag_err != 0) {
+            return reply_pnio_err(pdu, resp, cap, out_len, stub_out, tag_err, be);
         }
         connect_ident_t ident;
         memset(&ident, 0, sizeof(ident));

@@ -399,8 +399,6 @@ def test_connect_rejects_cycle_below_device_minimum(pn_dut):
 # - Siemens CM cm_argr.c: IOCRTagHeader != 0xC000 → 17, AlarmCRTagHeaderHigh != 0xC000 → 11, Low != 0xA000 → 12.
 # ErrorCode2 번호는 10진이다 (Wireshark packet-pn.c 표): 17 = 0x11, 11 = 0x0B, 12 = 0x0C.
 # (2026-10-09 정정: 알람 Low 를 0x12 로 잘못 옮겼었다.)
-@known_defect("A20261007-1", "Connect 의 IOCRTagHeader·AlarmCRTagHeader 값을 검사하지 않고 받아들인다. "
-              "사양: 우선순위 6 이 아닌 IOCR 태그는 DB 81 02 11, 0xA000 이 아닌 알람 Low 태그는 DB 81 04 0C 로 거부")
 @pytest.mark.parametrize("kw,expected", [
     (dict(iocr_prio=5), 0xDB810211),          # IOCRTagHeader 0xA000 (우선순위 5)
     (dict(alarm_tag_low=0xC000), 0xDB81040C),  # AlarmCRTagHeaderLow 우선순위 6 → ErrorCode2 12 (0x0C)
