@@ -139,7 +139,11 @@
 - **이 저장소**: 수신은 VLAN 태그 한 겹을 벗겨낼 뿐이고(`pn_eth_parse`), 태그가 없다고 거절하지 않는다.
   RTC1 송신은 항상 `PN_VLAN_TCI_RTC1`(`0xC000`) (`pn_rt_send_if_due`), 알람 High/Low 는
   `PN_VLAN_TCI_ALARM_HIGH` / `PN_VLAN_TCI_ALARM_LOW` (`send_tagged_alarm`). DCP 와 LLDP 는 `pn_eth_build` 로
-  태그 없이 보낸다. 수신한 Connect 의 태그 헤더 값은 검사하지 않는다.
+  태그 없이 보낸다. Connect 블록 안의 태그 헤더는 `check_connect_tag_headers` 가 본다.
+  IOCR 블록이 32바이트 이상이면 `IOCRTagHeader` 는 PCP 6·VID 0 이어야 하고, 아니면 `DB 81 02 11`.
+  AlarmCR 블록이 18바이트 이상이면 `AlarmCRTagHeaderHigh` 는 PCP 6·VID 0 (`DB 81 04 0B`), 20바이트 이상이면
+  `AlarmCRTagHeaderLow` 는 PCP 5·VID 0 (`DB 81 04 0C`). 필드가 없는 더 짧은 블록은 여기서 거부하지 않는다.
+  송신 TCI 는 이 헤더를 복사하지 않는다.
 
 ### 0.7 PROFINET 은 IP 를 건너뛴다 — EtherType `0x8892`
 
@@ -1949,6 +1953,9 @@ Identify 필터 불일치는 **무응답**이 정답이다(멀티캐스트에 "�
 | Connect: 다른 컨트롤러가 AR 이 있는 동안 요청 | PNIOStatus `DB 81 40 04` (`PN_PNIO_ERR_NO_AR_RESOURCES`). LE drep `04 40 81 DB`. 블록 없음 | `reply_pnio_err` |
 | Connect: Sec1 HMAC 실패, 또는 블록 파싱 실패 | PNIOStatus `0x81000000` (`PN_PNIO_ERR_LEGACY`). LE drep `00 00 00 81`. 같은 NDR, 블록 없음 | `verify_connect_sec` / `parse_ar_iocr` 실패 |
 | Connect: 입력 주기가 `cycle_us` 보다 짧거나 RR 범위 밖 | PNIOStatus `DB 81 02 0B`. LE drep `0B 02 81 DB` | `check_input_iocr_min` |
+| Connect: `IOCRTagHeader` 가 PCP 6·VID 0 이 아님 (블록 32바이트 이상) | PNIOStatus `DB 81 02 11`. LE drep `11 02 81 DB` | `check_connect_tag_headers` |
+| Connect: `AlarmCRTagHeaderHigh` 가 PCP 6·VID 0 이 아님 (블록 18바이트 이상) | PNIOStatus `DB 81 04 0B`. LE drep `0B 04 81 DB` | `check_connect_tag_headers` |
+| Connect: `AlarmCRTagHeaderLow` 가 PCP 5·VID 0 이 아님 (블록 20바이트 이상) | PNIOStatus `DB 81 04 0C`. LE drep `0C 04 81 DB` | `check_connect_tag_headers` |
 | Control/Write: AR 없음 | 무응답, "fail closed" | [pn_rpc.c:582-585, 661-664](../../stacks/profinet/src/pn_rpc.c) |
 | Release/Control/Read/Write: IP·ARUUID 불일치 | 무응답 (`-EPERM`) | [pn_rpc.c:555-574, 586-604, 638-645, 665-672](../../stacks/profinet/src/pn_rpc.c) |
 | 모르는 레코드 index 읽기 | 성공 + 4바이트 0 | [pn_record.c:94-100](../../stacks/profinet/src/pn_record.c), CTT `record_unknown_index.yaml` |
@@ -2320,7 +2327,7 @@ config 키 (`protocol_params`) — [config/example.profinet.json](../../config/e
 | D21 | C_SDU | 오프셋대로, IOCS 포함. 태그 없으면 ≥40, 있으면 ≥36 | 목록이 있으면 오프셋·IOCS. 없으면 data+IOPS. 태그 송신은 C_SDU 36 까지 0 패딩 | `pack_input_csdu`, `pn_rtc1_pad_min_csdu` | 하네스 | 목록 없는 Connect 만 오프셋이 어긋남 |
 | D22 | DataStatus | `0x35` (Run 비트 0x10) | `0x35` | `pn_rt_send_if_due`, `PN_DATASTATUS_RUN` | 하네스 | 차이 없음 |
 | D23 | CycleCounter | SCF×RR 씩 증가 [사양 확인 필요] | +1 | [pn_rt.c:126](../../stacks/profinet/src/pn_rt.c) | 코드 | 일부 컨트롤러 경고 가능 |
-| D24 | VLAN 태그 송신 | RTC1·알람은 항상 태그. PCP 6 / 알람 Low PCP 5 | RTC1·알람 High `0xC000`, Low `0xA000`. Connect 태그 헤더를 복사하지 않음. DCP·LLDP 는 없음 | `pn_rt_send_if_due`, `send_tagged_alarm` | 하네스, [20261007 감사](../reports/audits/20261007-pn-tag-header.md) | 송신 우선순위는 있음. 수신 태그 헤더 검사는 없음 |
+| D24 | VLAN 태그 송신 | RTC1·알람은 항상 태그. PCP 6 / 알람 Low PCP 5 | RTC1·알람 High `0xC000`, Low `0xA000`. Connect 태그 헤더를 복사하지 않음. DCP·LLDP 는 없음 | `pn_rt_send_if_due`, `send_tagged_alarm` | 하네스, [20261007 감사](../reports/audits/20261007-pn-tag-header.md) | 송신 우선순위는 있음. 수신 Connect 는 IOCR PCP 6·VID 0 (`DB 81 02 11`), Alarm High PCP 6·VID 0 (`DB 81 04 0B`), Alarm Low PCP 5·VID 0 (`DB 81 04 0C`). 필드가 없는 짧은 블록은 통과 |
 | D25 | 출력 소비 | IOPS/DataStatus 해석, DHT 후 대체값 | 무조건 복사, abort 시 이미지 유지 | [pn_rt.c:69-91, 8-20](../../stacks/profinet/src/pn_rt.c) | 코드 | **안전 상태 전환 없음** |
 | D26 | Alarm | RTA DATA/ACK, 시퀀스, 재전송 | 첫 DATA 는 FFFF/FFFE, AddFlags `0x11`, VarPartLen 은 블록 전체. ACK-RTA 와 재전송이 있다 | `put_notification`, `send_ack_rta`, `pn_alarm_poll` | 하네스 | AlarmAck 블록(`0x8001`)은 이 표의 대상이 아님 |
 | D27 | Abort 통지 | ERR-RTA-PDU | Low 로 `CF 81 FD` + code2 (`pn_alarm_send_err`). ACK 타임아웃은 `0x08` | `pn_ar_abort` | 하네스 | 차이 없음 |
