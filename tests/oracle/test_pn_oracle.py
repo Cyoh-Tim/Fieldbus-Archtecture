@@ -379,6 +379,28 @@ def test_connect_response_module_diff_on_wrong_module(pn_dut):
     assert 0x8104 in [t for t, _ in blocks], f"블록 타입 {[hex(t) for t, _ in blocks]}"
 
 
+# 2026-12-02 (A20261202-2, #254 제안 10): GSDML (`stacks/profinet/gsdml/`) 은 slot 0 에 DAP subslot 1 (`DAP_VSM`, ident 1),
+# 인터페이스 0x8000 (ident 2), Port 0x8001 (`PortSubmoduleItem` 32769, ident 3) 을 정의한다. connect_pdu() 의 ExpectedSubmodule 은
+# 이 GSDML 그대로다. 기대와 실장이 같으면 ModuleDiffBlock 을 넣지 않는다 (p-net pf_cmrpc.c `if (nbr_diff_apis > 0)`),
+# 그 서브모듈의 IOPS 는 Good (p-net test/utils_for_testing.cpp 는 DAP 1·0x8000·0x8001 을 꽂고 PrmEnd 에서 IOPS GOOD).
+# 실장하지 않은 서브모듈은 IdentInfo NO (Wireshark packet-dcerpc-pn-io.c "NoSubmodule").
+@known_defect("A20261202-2", "GSDML 의 DAP subslot 1·Port 0x8001 을 꽂지 않아 GSDML 대로 기대한 Connect 에 "
+              "ModuleDiff (NoSubmodule 0x9800) 가 나간다")
+def test_connect_gsdml_expected_submodules_have_no_module_diff(pn_dut):
+    status, blocks = connect_blocks(pn_dut)
+    assert status == 0
+    assert 0x8104 not in [t for t, _ in blocks], f"블록 타입 {[hex(t) for t, _ in blocks]}"
+
+
+@known_defect("A20261202-2", "꽂지 않은 DAP subslot 1·Port 0x8001 의 입력 IOPS 가 Bad (0x00)")
+def test_rtc1_dap_submodule_iops_good(pn_dut):
+    frames = rtc1_frames(pn_dut)
+    assert frames, "AR 수립 후 RTC1 프레임 없음"
+    sdu = c_sdu(frames[-1])
+    got = {(slot, sub): sdu[off] for slot, sub, off in IN_LAYOUT_DATA[:3]}
+    assert all(v == 0x80 for v in got.values()), {f"{s}/{hex(b)}": hex(v) for (s, b), v in got.items()}
+
+
 # ---------------------------------------------------------------- 최소 주기 (T5)
 def test_connect_rejects_cycle_below_device_minimum(pn_dut):
     rsp = rpc_response(pn_dut.rpc(raw(connect_pdu(scf=32, rr=4))))

@@ -171,6 +171,8 @@
 | 143 | A20261129-1 | PN DCP Get/Set 을 멀티캐스트 목적지 `01:0E:CF:00:00:00` 로 받아 적용 — 한 프레임 (무서명, 또는 다른 장치에 보낸 서명 Set) 으로 세그먼트 전 장치 이름·IP 변경·공장 초기화 (높음) | `stacks/profinet/`, `tests/` | 없음 | 보고서 [audits/20261129-security.md](audits/20261129-security.md). p-net `pf_dcp_check_destination_address`. 오라클 추가 후보 |
 | 144 | A20261129-2 | EIP poll 예산이 늘 0번 슬롯부터 — 유휴 TCP 8개 (IP 2개) / TLS 4개 (IP 1개) 뒤 연결은 서비스 안 됨 (높음) | `stacks/ethernetip/`, `tests/` | 없음 | 보고서 [audits/20261129-security.md](audits/20261129-security.md). TCP·TLS 둘 다 |
 | 145 | A20261129-3 | PN RPC 소유자 IP 검사가 출발지 0.0.0.0 을 검사 생략으로 받음 — 0.0.0.0→255.255.255.255 로 남의 AR Release/Write/Control (중간) | `stacks/profinet/`, `tests/` | 없음 | 보고서 [audits/20261129-security.md](audits/20261129-security.md). 실제 UDP 경로만, mock 예외는 별도 표시로 |
+| 146 | A20261202-1 | PN 입문서에 남은 낡은 서술 9곳 (CycleCounter 증가량, IOPS/IOCS·수신, C_SDU 오프셋, PNIOStatus·Read 헤더, ModuleDiff, RT 주기, `apply_os_ip`, Get BlockInfo, 알람 ACK) | `docs/` | 없음 | 출처 #254 제안 1~9, 보고서 [audits/20261202-pn-primer-followups.md](audits/20261202-pn-primer-followups.md). 문서만. 큐 68 (#254) 이후 |
+| 147 | A20261202-2 | PN 이 GSDML 의 DAP subslot 1·Port 0x8001 을 꽂지 않음 — GSDML 대로 구성한 Connect 에 ModuleDiff (NoSubmodule), 두 서브모듈 IOPS Bad | `stacks/profinet/`, `tests/` | A20261202-2 ×2 | 출처 #254 제안 10 (opus 판단), 보고서 [audits/20261202-pn-primer-followups.md](audits/20261202-pn-primer-followups.md). p-net `pnet_api.h`·`pf_cmrpc.c`·`pf_cmdev.c` |
 
 ## v0.2.0 릴리스 게이트
 
