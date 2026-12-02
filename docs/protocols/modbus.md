@@ -585,9 +585,9 @@ REQ : 00 02 00 00 00 06 01 02 00 C4 00 16
 RESP: 00 02 00 00 00 06 01 02 03 AC DB 35
 ```
 
-**이 저장소**: [`mb_stack.c:159-184`](../../stacks/modbus/src/mb_stack.c). 수량 검사
-`qty < 1 || qty > 2000` 과 범위 검사 `map_ok_bits` 를 한 조건으로 묶어 **둘 다 예외 02** 를
-낸다 (사양은 수량 위반에 예외 03 — 부록 D #1).
+**이 저장소**: [`mb_stack.c`](../../stacks/modbus/src/mb_stack.c) `handle_pdu`. 수량 검사
+`qty < 1 || qty > 2000` 은 **예외 03** 이고, 그 다음 `map_ok_bits` 실패가 **예외 02** 다
+(T9-4). 수량과 주소가 둘 다 틀려도 03 이 먼저다.
 
 ### 5.5 FC 03 Read Holding Registers / FC 04 Read Input Registers
 
@@ -622,8 +622,8 @@ RESP: 00 04 00 00 00 05 01 04 02 00 0A
 
 **최대 크기**: 125개 읽기 응답은 ADU 259바이트 (Length `0x00FD`=253, Byte Count 250) — 실측.
 
-**이 저장소**: [`mb_stack.c:185-206`](../../stacks/modbus/src/mb_stack.c). 역시 수량 위반이
-예외 02.
+**이 저장소**: [`mb_stack.c`](../../stacks/modbus/src/mb_stack.c) `handle_pdu`. 수량 위반
+(`qty < 1 || qty > 125`)은 **예외 03**, 주소 범위는 **예외 02** (T9-4).
 
 ### 5.6 FC 05 Write Single Coil
 
@@ -798,7 +798,7 @@ RESP: 00 11 00 00 00 03 01 AB 01          ← 0x2B|0x80 = 0xAB, ILLEGAL FUNCTION
 | 코드 | 이름 | 의미 | 이 저장소가 내는가 |
 |---|---|---|---|
 | 0x01 | ILLEGAL FUNCTION | 지원 안 하는 FC | ✅ 미구현 FC 전부 ([`mb_stack.c:332-333`](../../stacks/modbus/src/mb_stack.c)) |
-| 0x02 | ILLEGAL DATA ADDRESS | 주소(또는 주소+수량)가 범위 밖 | ✅ (+ FC01~04 수량 위반에도 — 부록 D #1) |
+| 0x02 | ILLEGAL DATA ADDRESS | 주소(또는 주소+수량)가 범위 밖 | ✅ (FC01~04 수량 위반은 03 — 부록 D #1) |
 | 0x03 | ILLEGAL DATA VALUE | 값/수량/바이트수/PDU 길이가 규칙 위반 | ✅ |
 | 0x04 | SERVER DEVICE FAILURE | 처리 중 복구 불가 오류 | ❌ (`MB_EX_SLAVE_FAILURE` 정의만, 미사용 — [`mb_types.h:37`](../../stacks/modbus/include/mb_types.h)) |
 | 0x05 | ACKNOWLEDGE | 오래 걸리는 명령 접수됨 (주로 프로그래밍 명령) | ❌ |
@@ -816,8 +816,8 @@ RESP: 00 11 00 00 00 03 01 AB 01          ← 0x2B|0x80 = 0xAB, ILLEGAL FUNCTION
 | FC05 값 `0x0001` | `00 16 00 00 00 06 01 05 00 00 00 01` | `00 16 00 00 00 03 01 85 03` |
 | FC16 바이트수 불일치 | `00 19 00 00 00 09 01 10 00 00 00 02 03 00 11 22` | `00 19 00 00 00 03 01 90 03` |
 | PDU 가 FC 뿐 (Length=2) | `00 1A 00 00 00 02 01 03` | `00 1A 00 00 00 03 01 83 03` |
-| FC03 수량 0 | `00 13 00 00 00 06 01 03 00 00 00 00` | `00 13 00 00 00 03 01 83 02` ← 사양은 03 |
-| FC03 수량 126 | `00 14 00 00 00 06 01 03 00 00 00 7E` | `00 14 00 00 00 03 01 83 02` ← 사양은 03 |
+| FC03 수량 0 | `00 13 00 00 00 06 01 03 00 00 00 00` | `00 13 00 00 00 03 01 83 03` |
+| FC03 수량 126 | `00 14 00 00 00 06 01 03 00 00 00 7E` | `00 14 00 00 00 03 01 83 03` |
 | FC06 범위 밖 | `00 22 00 00 00 06 01 06 00 C8 00 01` | `00 22 00 00 00 03 01 86 02` |
 
 예외 응답 생성: `build_exception` ([`mb_stack.c:130-140`](../../stacks/modbus/src/mb_stack.c)).
@@ -846,8 +846,8 @@ RESP: 00 11 00 00 00 03 01 AB 01          ← 0x2B|0x80 = 0xAB, ILLEGAL FUNCTION
 ```
 
 **순서가 중요한 이유**: 적합성 시험기는 "수량도 틀리고 주소도 틀린" 요청을 보내고 03 이
-오는지 본다. 이 저장소는 FC05/06/15/16/22/23 에서는 이 순서를 지키지만, FC01~04 에서는
-수량과 주소를 한 조건으로 묶어 02 를 낸다 (부록 D #1).
+오는지 본다. 이 저장소는 FC01~04 도 수량을 먼저 봐서 03 을 내고, 그 다음 주소를 봐서 02 를 낸다
+(T9-4, 부록 D #1). FC05/06/15/16/22/23 도 값·수량·바이트수를 주소보다 먼저 본다.
 
 ### 6.2 TCP 연결 관리
 
@@ -874,8 +874,8 @@ RESP: 00 11 00 00 00 03 01 AB 01          ← 0x2B|0x80 = 0xAB, ILLEGAL FUNCTION
 | 소스 IP 당 상한 | `max_conn_per_ip` 기본 4, 초과 시 close + `LOG_WARN` | [`mb_stack.c:602-608`](../../stacks/modbus/src/mb_stack.c) |
 | 유휴 타임아웃 | `idle_timeout_ms` 기본 60000. 마지막 수신 후 초과 시 close | `mb_stack_poll`, [`mb_stack.c:1030-1040`](../../stacks/modbus/src/mb_stack.c) |
 | TCP keep-alive | 설정 안 함 (유휴 타임아웃으로 대체) | — |
-| TCP_NODELAY | **설정 안 함** (`netinet/tcp.h` 를 include 하지만 미사용) — 6.3 절 | — |
-| 송신 실패 | `send_all` 이 -1 → 연결 close. non-blocking 소켓이라 송신 버퍼가 차서 `EAGAIN` 이 나도 끊는다 (코드 읽기) | [`mb_stack.c:676-693`](../../stacks/modbus/src/mb_stack.c) |
+| TCP_NODELAY | accept 한 소켓에 설정 (T9-7, `accept_clients`) | [`mb_stack.c`](../../stacks/modbus/src/mb_stack.c) |
+| 송신 `EAGAIN` | 남은 바이트를 `c->tx` 에 두고 다음 `mb_stack_poll` 의 `flush_tx` 가 보냄. 그 경우 연결을 끊지 않음 (T9-8) | `send_response`, `flush_tx` |
 
 유휴 타임아웃과 IP 당 상한은 `tests/test_mb_stack.c:232-287` (`test_g7_mb_idle_and_per_ip`)가
 실제 소켓으로 검증한다.
@@ -894,18 +894,9 @@ RESP: 00 11 00 00 00 03 01 AB 01          ← 0x2B|0x80 = 0xAB, ILLEGAL FUNCTION
 `MB_RX_CAP = 2 × 260 = 520` 바이트 ([`mb_stack.c:18`](../../stacks/modbus/src/mb_stack.c)).
 응답도 요청 순서 그대로다.
 
-**실측 — Nagle 효과**: 서버가 `TCP_NODELAY` 를 켜지 않으므로, 파이프라인된 두 번째 응답이
-**Nagle 알고리즘 + 상대의 지연 ACK** 에 걸려 늦게 나갈 수 있다. 같은 C 하네스에서
-
-| 서버 | 두 ADU 를 한 번에 보낸 뒤 20ms 안에 받은 응답 |
-|---|---|
-| 저장소 스택 그대로 | **1개** (두 번째는 다음 확인 때 도착) |
-| 스크래치 복사본에 `setsockopt(TCP_NODELAY)` 한 줄 추가 | **2개** |
-
-반면 새로 연 연결에서 Python 클라이언트로 4개를 파이프라인했을 때는 4개가 모두 ~1ms 안에
-왔다 (리눅스 quick-ACK 구간). 즉 **조건부로 수십 ms 지연**이 생긴다. 한 번에 한 요청만
-보내는 일반 PLC 폴링에는 영향이 거의 없지만, 파이프라이닝 클라이언트나 지연에 민감한
-시험에는 영향이 있다. (저장소 수정은 이 문서 범위 밖 — 부록 D #7.)
+**TCP_NODELAY (T9-7, #211)**: `accept_clients` 가 받은 소켓에 `TCP_NODELAY` 를 켠다.
+파이프라인된 작은 응답이 Nagle 과 상대의 지연 ACK 에 묶이지 않게 하려는 것이다.
+클라이언트 역할의 connect 소켓은 이 옵션을 켜지 않는다.
 
 ### 6.4 부분 수신(TCP 조각) 처리 — 재조립
 
@@ -952,24 +943,18 @@ on_readable():
   받거나", "0/0xFF 도 받는" 식으로 제각각이다. TCP 에서 Unit ID 0 의 의미(브로드캐스트인가
   아닌가)도 구현마다 다르다 — 사양서 확인 필요.
 
-**이 저장소 서버의 규칙** ([`mb_stack.c:149-152`](../../stacks/modbus/src/mb_stack.c)):
+**이 저장소 서버의 규칙** (`unit_accepted`, [`mb_stack.c`](../../stacks/modbus/src/mb_stack.c)):
 
-```c
-if (!s->cfg.unit_id_any && unit != (uint8_t)s->cfg.unit_id && unit != 0) {
-    return 0;   /* 응답 없이 무시 */
-}
-```
-
-| 요청 Unit | `unit_id_any=false`, `unit_id=1` | `unit_id_any=true` |
+| 요청 Unit | `unit_id_any=false`, `unit_id=1` (기본) | `unit_id_any=true` |
 |---|---|---|
 | 1 | 응답 (Unit 1 에코) | 응답 |
 | 0 | **응답** (Unit 0 에코) — 브로드캐스트로 취급하지 않음 | 응답 |
-| 0xFF | **무시 (무응답)** | 응답 (Unit 0xFF 에코) |
+| 0xFF | **응답** (Unit 0xFF 에코). T9-6 (#147) 이후 기본 | 응답 |
 | 9 | 무시 | 응답 |
 
-실측값이다. 결론: **클라이언트가 0xFF 를 보내는 환경이면 `unit_id_any: true`** 를 켜거나
-`unit_id: 255` 로 설정해야 한다. 무시된 요청은 예외도 안 오므로 클라이언트는 타임아웃만 본다
-(디버깅 시 1순위 확인 항목).
+기본은 Unit `0xFF` 를 받는다. 구현 가이드가 직접 연결 장치에 `0xFF` 를 권하는 경우와 맞다.
+다른 Unit 은 `unit_id` 와 같거나 `unit_id_any` 일 때만 응답한다. 무시한 요청은 예외도 없으므로
+클라이언트는 타임아웃만 본다.
 
 ### 6.6 손상된 MBAP 처리
 
@@ -1001,28 +986,26 @@ CTT `MB-T-NEG-002` (`adu_malformed.yaml`)가 이 표의 앞쪽 다섯 경우를 
 
 | 항목 | 동작 | 코드 |
 |---|---|---|
-| 연결 | **블로킹 `connect()`** (타임아웃 없음 — 도달 불가 IP 면 커널 재시도 동안 멈춤) | `client_connect`, [`mb_stack.c:500-531`](../../stacks/modbus/src/mb_stack.c) |
-| 재연결 | `poll` 때 `client_fd<0 \|\| !connected` 이면 재시도 | [`mb_stack.c:1044-1051`](../../stacks/modbus/src/mb_stack.c) |
-| 응답 대기 | `select` 로 `client_timeout_ms`(기본 200) 대기 | `client_recv_adu`, [`mb_stack.c:695-750`](../../stacks/modbus/src/mb_stack.c) |
-| TID | 함수별 `static uint16_t tid_seq` **세 개** (`client_txn`/`write_regs`/`write_bits`, [`mb_stack.c:767,879,949`](../../stacks/modbus/src/mb_stack.c)) — 각각 1부터 시작하고 모든 스택 인스턴스가 공유 | 실측: 읽기·레지스터 쓰기·코일 쓰기 첫 요청이 모두 TID `0x0001` |
+| 연결 | 논블로킹 `connect` 뒤 `poll` 로 `client_timeout_ms`(기본 200)까지 대기 (T9-5, #135). 응답 대기와 같은 값 | `client_connect`, `wait_connect` |
+| 재연결 | 소켓이 없거나 `connected` 가 아니면 `client_ensure_connected`. 실패·타임아웃 뒤는 백오프 | `client_drop`, `mb_stack_poll` |
+| 응답 대기 | `client_timeout_ms`(기본 200) | `client_recv_adu` |
+| TID | 인스턴스 카운터 하나 (`mb_stack.client_tid`, T9-9, #217). 새 인스턴스는 0 이라 첫 요청이 1. 0 은 건너뜀. 읽기·쓰기 함수가 이 카운터를 같이 씀 | `next_client_tid` |
 | 폴링 | `mb_poll_cycle` 이 포인트마다 **하나씩** FC01~04 요청 (묶지 않음) | [`modbus_adapter.c:549-569`](../../adapters/modbus/modbus_adapter.c) |
 | 쓰기 | 1개면 FC06/FC05, 여러 개면 FC16/FC15 | [`mb_stack.c:886-912`](../../stacks/modbus/src/mb_stack.c), [`mb_stack.c:956-986`](../../stacks/modbus/src/mb_stack.c) |
 
 실측 클라이언트 요청 바이트 (가짜 서버로 캡처):
 
+한 인스턴스에서 읽기 → 레지스터 쓰기 → 코일 쓰기 순이면 TID 는 `00 01`, `00 02`, `00 03` 이다.
+
 ```
 mb_stack_client_read(HOLDING, addr=10, qty=2)     → 00 01 00 00 00 06 01 03 00 0A 00 02
-mb_stack_client_write_regs(addr=20, {0102,0304})  → 00 01 00 00 00 0B 01 10 00 14 00 02 04 01 02 03 04
-mb_stack_client_write_bits(addr=5, {1,0,1})       → 00 01 00 00 00 08 01 0F 00 05 00 03 01 05
+mb_stack_client_write_regs(addr=20, {0102,0304})  → 00 02 00 00 00 0B 01 10 00 14 00 02 04 01 02 03 04
+mb_stack_client_write_bits(addr=5, {1,0,1})       → 00 03 00 00 00 08 01 0F 00 05 00 03 01 05
 ```
 
-**실측 — 타임아웃 후 영구 비동기화(desync)**: 서버가 첫 응답만 300ms 늦게(>200ms) 보내고
-이후는 즉시 답하게 한 시험에서, 첫 트랜잭션은 `-ETIMEDOUT`, **이후 모든 트랜잭션이
-`-EIO`("tid mismatch")** 였고 `connected` 는 계속 1 이라 재연결도 일어나지 않았다.
-원인: 타임아웃 뒤 늦게 온 응답이 다음 트랜잭션의 첫 `recv` 에 읽혀 TID 불일치로 실패하고,
-그 트랜잭션의 진짜 응답은 또 다음 트랜잭션에 읽히는 식으로 한 칸씩 밀린다
-([`mb_stack.c:744-747`](../../stacks/modbus/src/mb_stack.c) 에서 불일치 시 연결을 정리하지 않음).
-직접 구현할 때는 규칙 3 을 지킬 것 (부록 D #10).
+**타임아웃 뒤**: 응답 대기 초과나 TID 불일치는 `client_drop` 이 소켓을 닫는다 (T9-1).
+늦게 온 바이트는 그 TCP 와 함께 버려지고, 백오프 뒤에 `client_ensure_connected` 가 다시 연다.
+같은 연결에 응답이 한 칸씩 밀린 채로 남지 않는다 (부록 D #10).
 
 ### 6.8 이 저장소의 타이밍 모델 — "주기적 폴링 서버"
 
@@ -1480,7 +1463,7 @@ holding 300/301 = float 1.5 ABCD 로 시드돼 있다 — [`../../tests/mb_seede
 | `port` | TCP 포트 | 502 |
 | `unit_id` | 내 Unit ID / 클라이언트가 보낼 Unit ID | 1 |
 | `unit_id_any` | 1 이면 모든 Unit 수락 | 0 |
-| `client_timeout_ms` | 클라이언트 응답 대기 | 200 |
+| `client_timeout_ms` | 클라이언트 응답 대기와 connect 대기. 0 이하는 200 | 200 |
 | `max_clients` | 서버 동시 연결 (1..8) | 4 |
 | `idle_timeout_ms` | 유휴 연결 정리 | 60000 |
 | `max_conn_per_ip` | IP 당 연결 | 4 |
@@ -1608,8 +1591,8 @@ PLC 쪽 설정으로 옮기면: "Holding 40017 (UINT, ×0.1)", "Input 30001 (REA
 6. 앱의 `fb_read_*/fb_write_*` 는 같은 mutex 아래에서 `read_point/write_point`.
 
 코어에는 `if (protocol == modbus)` 같은 분기가 없다 — [`../../CLAUDE.md`](../../CLAUDE.md) 의
-"core 는 프로토콜을 몰라야 한다" 원칙. (`core/scheduler.c` 의 `scheduler_run` 은 같은 모양의
-루프지만 데몬 경로에서는 `fb_api.c` 의 루프가 쓰인다 — [`README.md`](README.md) §4.6.)
+"core 는 프로토콜을 몰라야 한다" 원칙. 사이클 루프는 `fb_api.c` 의 `run_cycle_loop` 하나다.
+`core/scheduler.c` 는 없다 (T6, #224 — [`README.md`](README.md) §4.6).
 
 ### 9.7 이 저장소가 의도적으로 하지 않는 것 / 단순화한 것
 
@@ -1669,7 +1652,7 @@ CTT 는 **클라이언트 흉내 플러그인**이 MBAP+PDU 를 조립해 `mb_st
 | MB-T-FC-005 | `string_bytes.yaml` | "ABC123" ↔ `4142 4331 3233` |
 | MB-T-CM-001/002 | `holding_lifetime.yaml`, `coil_lifetime.yaml` | 쓰기→읽기→잘못된 Unit→덮어쓰기 |
 | MB-T-CYC-001/002/003 | `soak_short`, `fc03_cyclic_metrics`, `fc03_cycle_4ms` | 8ms/4ms 주기 late/missed/jitter |
-| MB-T-NEG-001 | `exception_illegal_address.yaml` | OOB, qty=0(→02), FC 0x2B→01 |
+| MB-T-NEG-001 | `exception_illegal_address.yaml` | OOB → 02, qty=0 → 03, FC 0x2B → 01 |
 | MB-T-NEG-002 | `adu_malformed.yaml` | 짧은/잘못된 MBAP → `handle_ok: false` |
 | MB-T-NEG-003 | `exception_illegal_value.yaml` | FC05 값 0x0001, PDU FC 뿐 → 03 |
 
@@ -1700,8 +1683,8 @@ YAML 을 추가하면 CMake GLOB 가 `ctt_mb_<이름>` 테스트로 등록한다
 ([`../../CMakeLists.txt`](../../CMakeLists.txt) 427~434행). 리포트는
 `./build/ctt --scenario … --report out.json` (`ctt-report/v1`).
 
-`MB-T-NEG-001` 이 "qty=0 → 예외 02" 를 기대값으로 **고정**하고 있다는 점에 주의. 부록 D #1 을
-사양에 맞게 고치면 이 YAML 도 같이 바꿔야 한다.
+`exception_illegal_address.yaml` 의 qty=0 단계는 `exception_code: 0x03` 이다. 주소 범위 밖은 0x02,
+미구현 FC 는 0x01 이다 (T9-4).
 
 ### 10.3 Fuzz
 
@@ -1771,7 +1754,7 @@ holding, `-t 3` = input, `-t 0` = coil, `-t 1` = discrete, `-t 4:float` 등으�
 
 | 증상 | 1순위 의심 | 확인 |
 |---|---|---|
-| 연결은 되는데 응답이 전혀 없음 | Unit ID 불일치 (0xFF 등) | 6.5 표, `unit_id_any` |
+| 연결은 되는데 응답이 전혀 없음 | Unit ID 가 `unit_id` 도 0 도 0xFF 도 아님 | 6.5 표, `unit_id_any` |
 | 연결 직후 끊김 | `max_clients`/`max_conn_per_ip` 초과 | 데몬 로그 `per-IP limit` |
 | 한참 뒤 끊김 | `idle_timeout_ms` (60s) | 폴링 주기 < 60s 인지 |
 | 예외 02 | 주소 off-by-one, 맵 크기(`n_holding`) | 4.2, 9.4 표 |
@@ -1966,9 +1949,9 @@ coil 256, discrete 256.
 | E1 | FC08 미구현 | `00 10 00 00 00 06 01 08 00 00 12 34` | `00 10 00 00 00 03 01 88 01` |
 | E2 | FC43/14 미구현 | `00 11 00 00 00 05 01 2B 0E 01 00` | `00 11 00 00 00 03 01 AB 01` |
 | E3 | FC03 범위 밖 | `00 12 00 00 00 06 01 03 00 C7 00 02` | `00 12 00 00 00 03 01 83 02` |
-| E4 | FC03 수량 0 | `00 13 00 00 00 06 01 03 00 00 00 00` | `00 13 00 00 00 03 01 83 02` (사양: 03) |
-| E5 | FC03 수량 126 | `00 14 00 00 00 06 01 03 00 00 00 7E` | `00 14 00 00 00 03 01 83 02` (사양: 03) |
-| E6 | FC01 수량 2001 | `00 15 00 00 00 06 01 01 00 00 07 D1` | `00 15 00 00 00 03 01 81 02` (사양: 03) |
+| E4 | FC03 수량 0 | `00 13 00 00 00 06 01 03 00 00 00 00` | `00 13 00 00 00 03 01 83 03` |
+| E5 | FC03 수량 126 | `00 14 00 00 00 06 01 03 00 00 00 7E` | `00 14 00 00 00 03 01 83 03` |
+| E6 | FC01 수량 2001 | `00 15 00 00 00 06 01 01 00 00 07 D1` | `00 15 00 00 00 03 01 81 03` |
 | E7 | FC05 값 0x0001 | `00 16 00 00 00 06 01 05 00 00 00 01` | `00 16 00 00 00 03 01 85 03` |
 | E8 | FC05 값·주소 모두 불량 | `00 17 00 00 00 06 01 05 0F FF 12 34` | `00 17 00 00 00 03 01 85 03` |
 | E9 | FC16 PDU 짧음 | `00 18 00 00 00 06 01 10 00 00 00 7C` | `00 18 00 00 00 03 01 90 03` |
@@ -1982,7 +1965,7 @@ coil 256, discrete 256.
 
 | # | 설명 | 요청 | 결과 |
 |---|---|---|---|
-| N1 | Unit 0xFF (기본 설정) | `00 1C 00 00 00 06 FF 03 00 6B 00 01` | `rc=0`, 응답 길이 0 (무시) |
+| N1 | Unit 0xFF (기본 설정) | `00 1C 00 00 00 06 FF 03 00 6B 00 01` | 응답 (Unit `FF` 에코). 맵이 0이면 `00 1C 00 00 00 05 FF 03 02 00 00` |
 | N2 | Unit 9 | `00 1D 00 00 00 06 09 03 00 6B 00 01` | 무시 |
 | N3 | Protocol ID 1 | `00 1E 00 01 00 06 01 03 00 6B 00 01` | `-EINVAL` |
 | N4 | Length 16 > 실제 | `00 1F 00 00 00 10 01 03 00 6B 00 01` | `-EINVAL` (스트림에서는 나머지 대기) |
@@ -2003,7 +1986,7 @@ coil 256, discrete 256.
 | 스택 단위 | `test_mb_stack` | OK |
 | 부록 B 전체 | 작은 C 하네스가 hex 를 `mb_stack_handle_adu` 에 넣고 응답 출력 | 표의 값 그대로 |
 | 재조립·파이프라이닝·상한·Length 초과 | 실제 소켓으로 `mb_stack_poll` 구동 | 6.4 표 |
-| Nagle 영향 | 같은 하네스를 원본 / `TCP_NODELAY` 추가 복사본(스크래치)으로 비교 | 6.3 표 |
+| Nagle 영향 | accept 소켓의 `TCP_NODELAY` (T9-7) | 6.3 |
 | 클라이언트 요청 바이트 | fork 한 가짜 서버가 수신 바이트 출력 | 6.7 |
 | 클라이언트 desync | 첫 응답만 300ms 지연하는 가짜 서버 | 6.7 |
 | 어댑터 정규화·예제 config·엔디안 | 어댑터 소스를 include 한 하네스 (cJSON 은 데몬 빌드의 FetchContent) | 9.4, 9.5, 4.5 |
@@ -2022,17 +2005,17 @@ coil 256, discrete 256.
 
 | # | 구분 | 내용 | 근거 |
 |---|---|---|---|
-| 1 | 사양 불일치 | FC01~04 의 **수량 위반(0, 초과)에 예외 02** 를 낸다. 사양 상태도는 수량 위반 → 03, 주소 위반 → 02. CTT `MB-T-NEG-001` 이 qty=0 → 02 를 기대값으로 고정 | 실측 E4~E6, `mb_stack.c:168,194`, `exception_illegal_address.yaml` |
-| 2 | 사양 권고와 다름 | 기본 설정에서 **Unit 0xFF 요청을 무시**. 구현 가이드는 직접 연결 장치에 0xFF 사용을 권고 → 0xFF 를 보내는 클라이언트와 "무응답" 문제 | 실측 N1, `mb_stack.c:149` |
+| 1 | 해소 (T9-4, #144) | FC01~04 수량 위반(0, 초과)은 **예외 03**, 주소 위반은 02. `exception_illegal_address.yaml` 의 qty=0 은 `0x03` | `handle_pdu`, E4~E6 |
+| 2 | 해소 (T9-6, #147) | 기본 설정에서 **Unit 0xFF 에 응답**하고 Unit 을 에코한다 | `unit_accepted`, N1 |
 | 3 | 해석 차이 | Unit 0 을 일반 요청처럼 응답 (시리얼에서는 브로드캐스트 = 무응답). TCP 에서의 의미는 사양서 확인 필요 | 실측 B16 |
 | 4 | 선택 사항 | 잘못된 Unit 은 무응답. 게이트웨이라면 0x0A/0x0B 예외가 맞지만 종단 장치의 무시는 흔한 선택 | 실측 N2 |
 | 5 | 미사용 | 예외 04 를 절대 내지 않음 (`MB_EX_SLAVE_FAILURE` 미사용) | 코드 `mb_types.h:37` |
 | 6 | 경계 | FC ≥ 0x80 요청에 `fc|0x80` = 같은 값으로 예외 응답 (`81 01`) — 예외 응답 표시 공간과 겹침 | 실측 E14 |
-| 7 | 성능 | 서버 소켓에 **TCP_NODELAY 미설정** → 파이프라인 응답이 Nagle/지연 ACK 로 늦어질 수 있음. 한 줄 추가로 해소됨을 스크래치 복사본으로 확인 | 실측 6.3 |
-| 8 | 견고성 | non-blocking 소켓의 `send` 가 `EAGAIN` 이어도 연결을 끊음 (느린 클라이언트 + 큰 파이프라인에서) | 코드 `mb_stack.c:676-693`, `:665-668` |
-| 9 | 클라이언트 | 블로킹 `connect()` (타임아웃 없음) → 사이클 스레드 정지 가능 | 코드 `mb_stack.c:519` |
-| 10 | 클라이언트 결함 | **한 번 타임아웃 후 영구 TID 불일치(-EIO)**, `connected` 유지로 재연결도 안 함. 첫 `recv` 가 필요 이상 읽음 | 실측 6.7, `mb_stack.c:710,744-747` |
-| 11 | 클라이언트 | TID 카운터가 함수별 `static` 3개 (모두 1부터, 인스턴스 간 공유) | 실측, `mb_stack.c:767,879,949` |
+| 7 | 해소 (T9-7, #211) | 서버가 accept 한 소켓에 **TCP_NODELAY** 를 켠다 | `accept_clients` |
+| 8 | 해소 (T9-8, #214) | `send` 가 `EAGAIN` 이면 남은 바이트를 큐에 두고 다음 poll 에 보낸다. 그 이유로는 연결을 끊지 않음 | `send_response`, `flush_tx` |
+| 9 | 해소 (T9-5, #135) | 클라이언트 connect 는 논블로킹이고 `client_timeout_ms` 만큼 기다린다 | `client_connect`, `wait_connect` |
+| 10 | 해소 (T9-1) | 타임아웃이나 잘못된 프레임은 소켓을 닫고, 백오프 뒤 재연결한다. 같은 연결에 TID 가 영구히 밀리지 않음 | `client_drop` |
+| 11 | 해소 (T9-9, #217) | TID 는 인스턴스 카운터 하나 (`client_tid`). 새 인스턴스의 첫 값은 1. 읽기→레지스터 쓰기→코일 쓰기면 `00 01`/`00 02`/`00 03` | `next_client_tid` |
 | 12 | 어댑터 결함 | 주소 문자열을 `strtol(…, 0)` 로 파싱 → 앞자리 0 이면 **8진수** (`"00010"`→PDU 7, `"00009"`→0, `"040001"`→16385) | 실측, `modbus_adapter.c:113` |
 | 13 | 어댑터 일관성 | 작은 숫자 해석이 테이블마다 다름 (coil 1-based, 나머지 0-based). 4자리 `4001`→PDU 1 (전통 4자리 표기는 PDU 0), holding `4500` 을 PDU 4500 으로 의도해도 500 이 됨 | 실측, `modbus_adapter.c:160-201` |
 | 14 | 어댑터 결함 | **bit_count ≤ 8 비트필드 + 2바이트 데이터형(uint16 등)**: 쓰기는 값의 **상위 바이트**만 사용 (0x000A → 0 기록), 읽기는 두 번째 바이트가 **초기화 안 된 스택 메모리** (실측 `0A 5F`, `0A A9`). 예제 config 의 `status_nibble` 이 해당. 앱의 `fb_write_u16` 도 2바이트 BE 를 넘기므로 같은 문제로 추정 (`core/fb_api.c:631-635`) | 실측, `modbus_adapter.c:601-602,634-635,673-676` |

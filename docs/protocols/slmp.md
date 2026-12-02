@@ -306,7 +306,7 @@ config/example.slmp.json
         ▼
 core/adapter_registry.c:27  {"slmp", slmp_adapter_create}
 core/fb_api.c:412           adapter->init(params_json, points_json)
-core/scheduler.c:42         매 cycle_ms 마다 adapter->poll_cycle()
+core/fb_api.c               run_cycle_loop 가 매 cycle_ms 마다 adapter->poll_cycle()
         │
         ▼
 adapters/slmp/slmp_adapter.c   포인트(JSON) ↔ 워드/비트 창, access 방향, 스케일
@@ -659,22 +659,10 @@ M0..M3 = ON, OFF, ON, ON
                      └ len=14 = 12 + ceil(4/2)                    └ 데이터 2바이트
 ```
 
-> **이 저장소와의 차이 (중요, 부록 D-1):** 이 저장소 스택은 비트 단위 데이터를 **1점 = 1바이트
-> (`00`/`01`)** 로 인코딩·디코딩한다
-> ([`slmp_stack.c:505-506`](../../stacks/slmp/src/slmp_stack.c) "1 byte/bit",
-> [`:750-763`](../../stacks/slmp/src/slmp_stack.c), [`:900-906`](../../stacks/slmp/src/slmp_stack.c),
-> [`:930`](../../stacks/slmp/src/slmp_stack.c)). 실측 [검증]:
->
-> ```
-> 저장소 비트 쓰기 M0..M3 (1,0,1,1): 50 00 00 FF FF 03 00 10 00 10 00 01 14 01 00 00 00 00 90 04 00 01 00 01 01
-> 저장소 비트 읽기 응답            : D0 00 00 FF FF 03 00 06 00 00 00 01 00 01 01
-> ```
->
-> 저장소 클라이언트 ↔ 저장소 서버끼리는 서로 같은 규칙이라 테스트가 통과하지만, **실 PLC 와는
-> 비트 단위 경로가 호환되지 않는다.** 예를 들어 1점 ON 쓰기를 저장소는 데이터 `01` 로 보내는데,
-> 사양상 `01` 은 "상위 니블(해당 점) = 0 = OFF" 이다. 사양대로 니블 패킹된 요청(위 23바이트)을
-> 저장소 서버에 넣으면 데이터 길이 부족으로 `-EBADMSG` 가 되어 **응답 없이 버려진다** [검증].
-> 워드 단위 경로(서브커맨드 `0000`)는 사양과 일치한다.
+> **이 저장소 (T10-1, #59 이후):** 비트 단위 데이터는 사양과 같이 **니블 패킹**이다.
+> `pack_bit_nibbles` / `unpack_bit_nibbles` (`slmp_stack.c`). 앞 점이 상위 니블, ON = 1.
+> M0..M3 = 1,0,1,1 쓰기는 위의 23바이트(`10 11`)와 같고, 읽기 응답 데이터도 `10 11` 이다.
+> 1점 ON 은 데이터 `10` (상위 니블 1)이다. 워드 단위 경로(서브커맨드 `0000`)도 사양과 같다.
 
 ### 5.8 예제 4 — 16진 번호와 3바이트 번호 [검증]
 
@@ -965,8 +953,10 @@ PLC 파라미터의 "서비스 처리 설정"(service processing setting)으로 
 > 이 저장소 어댑터는 포인트마다 별도 요청을 보낸다: `poll_cycle` 이 `access=write`(PLC→센서)
 > 포인트마다 `remote_sync_read` 를 호출([`slmp_adapter.c:699-722`](../../adapters/slmp/slmp_adapter.c)),
 > `write_point` 도 포인트마다 일괄 쓰기 1회([`:945-947`](../../adapters/slmp/slmp_adapter.c)).
-> 요청마다 블로킹(최대 `timeout_ms`)이므로, 스케줄러 `cycle_ms`(예: 8 ms) 안에 끝나지 않으면
-> `scheduler.c` 가 "cycle 초과" 경고를 낸다([`core/scheduler.c:44-51`](../../core/scheduler.c)).
+> 요청마다 블로킹(최대 `timeout_ms`)이므로, `cycle_ms`(예: 8 ms) 안에 끝나지 않으면
+> `run_cycle_loop` (`core/fb_api.c`) 가 µs 로 재서
+> `LOG_WARN("fb_api", "사이클 마감 놓침: wake=…us elapsed=…us > cycle=…us")` 를 낸다.
+> 1초 창에 모인 지터는 `LOG_WARN("fb_api", "지터 요약: 최근 1초 …")` 다 (T6·T7, #224·#227).
 
 ### 6.7 서버(시뮬레이터) 측 처리
 
@@ -1000,7 +990,7 @@ recv 누적          → 6.3 절 프레이밍
 
 저장소 서버의 사양 대비 차이: 쓰기 데이터 부족은 에러 응답 대신 **무응답 폐기**(`-EBADMSG`,
 `:929-933`), 요구 데이터 길이 필드와 실제 커맨드 본문 길이의 일관성은 읽기 요청에 대해 검사하지
-않음, 에러 정보 미포함, 비트 단위 니블 패킹 미준수(5.7 절), 비트 디바이스 워드 단위 접근 시 선두
+않음, 에러 정보 미포함, 비트 단위는 니블 패킹(5.7 절, T10-1), 비트 디바이스 워드 단위 접근 시 선두
 번호를 워드 인덱스로 해석(부록 D-5).
 
 ---
@@ -1039,7 +1029,7 @@ recv 누적          → 6.3 절 프레이밍
 | 상수/위치 | 값 | 의미 |
 |-----------|----|------|
 | `SLMP_FRAME_MAX` [`slmp_types.h:35`](../../stacks/slmp/include/slmp_types.h) | 2048 | 수신 버퍼/프레임 최대. 960워드 쓰기(9+12+1920=1941B)가 들어감 |
-| `SLMP_PAYLOAD_MAX` [`:37`](../../stacks/slmp/include/slmp_types.h) | 1920 | 서버 읽기 응답 데이터 최대. 1바이트/비트 방식이라 비트 읽기는 사실상 1920 점까지 (`slmp_stack.c:901-904`) |
+| `SLMP_PAYLOAD_MAX` [`:37`](../../stacks/slmp/include/slmp_types.h) | 1920 | 서버 읽기 응답 데이터 최대. 니블 패킹이라 비트 데이터는 ceil(n/2) 바이트. 1920바이트면 3840점까지이고, 그보다 크면 `C051` (`bit_wire_len` > `SLMP_PAYLOAD_MAX`) |
 | `SLMP_CLIENTS_MAX` [`:43`](../../stacks/slmp/include/slmp_types.h) | 8 | 서버 동시 연결 슬롯 (`max_clients` 기본 4) |
 | `SLMP_MAX_CONN_PER_IP_DEFAULT` [`:45`](../../stacks/slmp/include/slmp_types.h) | 4 | 출발지 IP 당 연결 |
 | `SLMP_DEV_MAP_MAX` [`:47`](../../stacks/slmp/include/slmp_types.h) | 48 | 로컬 맵 디바이스 종류 수 |
@@ -1436,7 +1426,7 @@ ok(data)  = D0 00 | req[2..6] | le16(2+len(data)) | 00 00 | data
 | 스택 생성/기본값 | `slmp_stack_create` [`:234-286`](../../stacks/slmp/src/slmp_stack.c) | 3E Binary 외 거절, D/W/R/M/X/Y/B 맵 미리 생성 |
 | 요청 헤더 인코드 | `encode_subheader` [`:459-472`](../../stacks/slmp/src/slmp_stack.c) | |
 | 0401 인코드 | `slmp_encode_batch_read` [`:474-495`](../../stacks/slmp/src/slmp_stack.c) | |
-| 1401 인코드 | `slmp_encode_batch_write` [`:497-538`](../../stacks/slmp/src/slmp_stack.c) | BE 입력 → LE 워드; 비트는 1바이트/점 |
+| 1401 인코드 | `slmp_encode_batch_write` | BE 입력 → LE 워드; 비트는 니블(앞 점 = 상위 니블) |
 | 응답 디코드 | `slmp_decode_response` [`:540-568`](../../stacks/slmp/src/slmp_stack.c) | |
 | 정확 송수신 | `wait_fd/send_all/recv_exact` [`:591-642`](../../stacks/slmp/src/slmp_stack.c) | |
 | 클라이언트 트랜잭션 | `client_transact` [`:644-680`](../../stacks/slmp/src/slmp_stack.c) | 6.4 절 주의 |
@@ -1463,7 +1453,7 @@ ok(data)  = D0 00 | req[2..6] | le16(2+len(data)) | 00 00 | data
 | BCD | [`slmp_codec.c:266-285`](../../adapters/slmp/slmp_codec.c) | |
 | 코어 등록 | [`core/adapter_registry.c:27`](../../core/adapter_registry.c) | |
 | 코어가 JSON 을 문자열로 전달 | [`core/config_loader.c:81-90`](../../core/config_loader.c) | 코어는 내용 해석 안 함 |
-| 주기 호출 | [`core/scheduler.c:28-69`](../../core/scheduler.c), [`core/fb_api.c:729-737`](../../core/fb_api.c) | |
+| 주기 호출 | `run_cycle_loop` [`core/fb_api.c`](../../core/fb_api.c). `core/scheduler.c` 는 없다 | |
 
 ### 9.2 코어가 어댑터를 구동하는 방식
 
@@ -1538,16 +1528,16 @@ JSON 숫자 필드는 문자열 `"0x3FF"` 도 받는다(`strtol(…, 0)`, [`slmp
 | `barcode_value` | `string`, `length: 32`, D100 | 16워드(`D100~D115`) 일괄 쓰기. 문자 배치는 11.1 절 주의 |
 | `temperature` | `uint16`, `scale: 0.1`, `"address": "110"` | D110 1워드. 앱은 float32(BE 4바이트)로 25.5 를 주고, 어댑터가 255 로 변환 |
 | `pressure` | `float`, `endian: "CDAB"`, D200, quantity 2 | D200=하위 워드, D201=상위 워드 → **MELSEC 관례(4.6)와 일치** [검증] |
-| `plc_trigger` | `bool`, M10, `unit: "bit"` | M10 1점 **비트 단위** 읽기. 1점 읽기는 우연히 동작하지만(부록 D-1) 같은 형태의 쓰기·다점 접근은 실 PLC 와 비호환 |
+| `plc_trigger` | `bool`, M10, `unit: "bit"` | M10 1점 **비트 단위** 읽기. 데이터는 니블 (부록 D-1, T10-1) |
 | `alarm_bit` | `bool`, D300, `bit: 3` | D300 1워드 읽고 bit3 추출 |
-| `input_x` | `bool`, X, `start: "1A"`, `unit: "bit"` | X1A(=26) 1점 비트 단위 읽기 (부록 D-1 의 1점 예외로 동작) |
+| `input_x` | `bool`, X, `start: "1A"`, `unit: "bit"` | X1A(=26) 1점 비트 단위 읽기. 데이터는 니블 (부록 D-1) |
 
 엔디안 어휘 (저장소 canonical 은 "워드마다 상위 바이트 먼저"인 BE 바이트 창):
 
 | `endian` | 32비트 값 0xAABBCCDD 의 배치 | MELSEC 관례와 비교 |
 |----------|-------------------------------|--------------------|
-| `ABCD` (기본) | D(n)=`AABB`, D(n+1)=`CCDD` (상위 워드 먼저) | **반대** — `DMOV`/`EMOV` 와 워드 순서가 다름 |
-| `CDAB` | D(n)=`CCDD`, D(n+1)=`AABB` | **일치** (int32/float 는 이것을 쓸 것) |
+| `ABCD` | D(n)=`AABB`, D(n+1)=`CCDD` (상위 워드 먼저) | `layout: "legacy"` 이거나 `endian` 을 `ABCD` 로 준 경우. MELSEC `DMOV`/`EMOV` 와 워드 순서가 다름 |
+| `CDAB` | D(n)=`CCDD`, D(n+1)=`AABB` | **키를 생략하면 이것** (`slmp_parse_endian`). MELSEC 32비트 관례와 같음 |
 | `BADC` / `DCBA` | 워드 안 바이트까지 뒤집음 | 타사 장비용 |
 
 실측 [검증] (서버 모드 어댑터에 `write_point` 후 외부 클라이언트로 읽은 프레임 데이터):
@@ -1625,7 +1615,7 @@ ctest --test-dir build -L slmp --output-on-failure
 12/12 통과, `BUILD_DAEMON=ON` 빌드에서 `test_slmp_adapter: OK`.
 
 **한계:** 이 테스트들은 저장소 인코더로 만든 요청을 저장소 서버에 넣는 **자기 일관성(self-consistency)**
-테스트다. 양쪽이 같은 오해를 공유하면(비트 단위 1바이트/점, 부록 D-1) 통과해 버린다. 실 PLC 호환성을
+테스트다. 비트 단위는 사양과 같이 니블이다 (부록 D-1, T10-1). 실 PLC 호환성을
 보려면 **사양서/실 PLC 캡처에서 가져온 고정 hex(golden)** 를 입력으로 쓰는 테스트가 필요하다(부록 B 를
 그대로 쓸 수 있다).
 
@@ -1639,7 +1629,7 @@ CTT(Controller Test Tool)는 이 저장소의 내부 시나리오 러너다. SLM
 | TC ID | YAML ([`tests/scenarios/slmp/`](../../tests/scenarios/slmp/)) | 내용 |
 |-------|------|------|
 | SLMP-3E-DEV-001 | `device_table.yaml` | D/M/ZR/X/Y/W 코드·비트여부·16진여부, 미지 이름 거절 |
-| SLMP-3E-ENC-001 | `encode_batch_read.yaml` | 0401 21바이트, 0401/1401 커맨드, 비트 쓰기 길이 25(=1바이트/점 기준) |
+| SLMP-3E-ENC-001 | `encode_batch_read.yaml` | 0401 21바이트, 0401/1401 커맨드, 비트 4점 쓰기 길이 23 (니블 `10 11`) |
 | SLMP-3E-CM-001 | `batch_read_write_loopback.yaml` | 워드/비트/ASCII/X1A 왕복 |
 | SLMP-3E-CM-002 | `batch_lifetime.yaml` | 쓰기→읽기→덮어쓰기 |
 | SLMP-3E-CYC-001/002/003 | `soak_short.yaml`, `batch_cyclic_metrics.yaml`, `batch_cycle_4ms.yaml` | 8 ms / 4 ms 주기 반복 읽기, late/missed/jitter |
@@ -1655,8 +1645,7 @@ CTT(Controller Test Tool)는 이 저장소의 내부 시나리오 러너다. SLM
 `frame_malformed.yaml` 의 `pdu_hex` 는 5장 표로 직접 읽어 볼 수 있는 좋은 연습 문제다:
 `500000ffff03000c00100001140000000000a80200` = "D0 부터 2워드 쓰기인데 데이터 0바이트" (21바이트).
 
-주의: `encode_batch_read.yaml` 의 비트 쓰기 `length: 25` 는 저장소의 1바이트/점 인코딩을 고정한다.
-사양대로 니블 패킹으로 고치면 4점 쓰기는 23바이트가 되므로 시나리오도 함께 바꿔야 한다.
+`encode_batch_read.yaml` 의 비트 4점 쓰기 `length` 는 23 이다. 데이터는 니블 `10 11` (T10-1).
 자세한 카탈로그는 [`docs/ctt_slmp_bundle.md`](../ctt_slmp_bundle.md),
 [`docs/ctt_slmp_matrix.md`](../ctt_slmp_matrix.md).
 
@@ -1829,16 +1818,13 @@ GX Works 의 이더넷 진단(Ethernet diagnostics) 화면에서 연결 상태·
 2. **서브헤더를 LE 수치로 생각함.** "0x5000 을 LE 로" 보내면 `00 50` 이 되어 무응답. 고정 바이트 `50 00`.
 3. **길이 필드 범위 착오.** 요청 길이는 감시 타이머부터 센다(헤더 9바이트 제외). 읽기 요청은 항상 12.
 4. **X/Y/B/W 를 10진으로 해석.** `X100` 은 256번. FX5 X/Y 는 8진.
-5. **비트 단위 데이터를 1바이트/점으로 처리.** 사양은 니블 패킹(5.7).
-6. **워드 순서.** MELSEC 의 32비트/float 는 하위 워드가 앞 번호(이 저장소 어휘 `CDAB`). 기본값
-   `ABCD` 로 두면 PLC 의 `DMOV`/`EMOV` 결과와 워드가 뒤바뀐다.
+5. **비트 단위 데이터는 니블 패킹**이다. 앞 점이 상위 니블 (5.7, T10-1). 1점 = 1바이트로 넣으면 사양과 어긋난다.
+6. **워드 순서.** 키를 생략하면 `CDAB` 다. MELSEC 의 32비트/float(하위 워드가 앞 번호)와 같다.
+   `layout: "legacy"` 는 `ABCD` 다. `endian` / `byte_order` / `word_order` 를 직접 주면 그것이 이긴다 (#141).
 7. **문자열 바이트 순서.** MELSEC `$MOV` 관례는 앞 문자가 하위 바이트(D100=`4241h` 에 "AB").
-   이 저장소 어댑터의 기본(`string_swap: false`)은 앞 문자를 **상위** 바이트에 넣는다
-   ([`slmp_codec.c:442-445`](../../adapters/slmp/slmp_codec.c)). 실측 [검증]: `"ABCD"` 를 기본값으로
-   쓰면 D100=`4142h`, D101=`4344h`(와이어 `42 41 44 43`), `string_swap: true` 면 D100=`4241h`(와이어
-   `41 42 43 44`). PLC 래더가 `$MOV`/문자열 명령으로 다루는 값이면 `string_swap: true` 가 맞고,
-   예제 config 의 `barcode_value` 는 이를 지정하지 않으므로 PLC 쪽 가이드와 대조해 결정해야 한다.
-   (반대로 PLC 가이드가 "상위 바이트가 첫 문자"라고 정의한 장비도 있어 옵션으로 둔 것이다.)
+   키를 생략하면 melsec 배치에서 `string_swap` 은 `true` 라 이 관례와 같다. `layout: "legacy"` 에서
+   생략하면 `false`(앞 문자가 상위 바이트)다. 직접 준 값이 이긴다 (`slmp_adapter.c` `read_layout`).
+   `"ABCD"` 를 `string_swap: true` 로 쓰면 와이어 `41 42 43 44`, `false` 면 `42 41 44 43` 이다.
 8. **타임아웃 후 같은 연결 재사용.** 3E 는 ID 가 없어 이전 응답이 섞인다(6.4).
 9. **소켓 타임아웃 < 감시 타이머.** PLC 의 타임아웃 에러 응답을 못 받고 stale 이 된다.
 10. **작은 요청 폭탄.** 포인트마다 1 요청 → PLC 스캔 시간에 묶여 주기를 못 맞춤. 연속 주소로 모아 일괄 요청.
@@ -1863,7 +1849,7 @@ GX Works 의 이더넷 진단(Ethernet diagnostics) 화면에서 연결 상태·
 
 | 항목 | 위치 | 방향 |
 |------|------|------|
-| 비트 단위 니블 패킹 | `slmp_encode_batch_write` 비트 경로, `slmp_stack_client_batch_read` 비트 경로, `handle_request` 비트 읽기/쓰기 | 5.7/8.3 코드. CTT `encode_batch_read.yaml` 길이·fuzz 모드 3 함께 수정 |
+| 비트 단위 니블 패킹 | `pack_bit_nibbles` / `unpack_bit_nibbles` | 해소 (T10-1, #59). 4점 쓰기는 23바이트. 3840점을 넘으면 `C051` |
 | 타임아웃 시 연결 폐기 + 재연결 | `client_transact`, `slmp_stack_client_batch_*` | 8.5 코드. 어댑터 `poll_cycle` 에서 백오프 재연결 |
 | 소켓 타임아웃 기본값 | `slmp_init` | `timeout_ms` 기본을 감시 타이머 시간 + 여유로 |
 | 엔드 코드 | `SLMP_END_CMD` | 사양 `C059h` 로 (CTT `reject_non_3e.yaml` 동반 수정) |
@@ -1990,11 +1976,11 @@ GX Works 의 이더넷 진단(Ethernet diagnostics) 화면에서 연결 상태·
 | B-2r | 쓰기 정상 응답 | `D0 00 00 FF FF 03 00 02 00 00 00` | [검증] |
 | B-3 | M0 부터 4점 비트 읽기 요청 | `50 00 00 FF FF 03 00 0C 00 10 00 01 04 01 00 00 00 00 90 04 00` | [검증] |
 | B-3r | 응답 (M0..3 = 1,0,1,1), 사양 니블 | `D0 00 00 FF FF 03 00 04 00 00 00 10 11` | [사양] |
-| B-3x | 같은 응답, 저장소 서버 (1바이트/점) | `D0 00 00 FF FF 03 00 06 00 00 00 01 00 01 01` | [검증] (사양과 다름) |
+| B-3x | 같은 응답, 저장소 서버 (니블) | `D0 00 00 FF FF 03 00 04 00 00 00 10 11` | [검증] (T10-1 이후 사양과 같음) |
 | B-4 | M0 부터 4점 쓰기 (1,0,1,1), 사양 니블 | `50 00 00 FF FF 03 00 0E 00 10 00 01 14 01 00 00 00 00 90 04 00 10 11` | [사양] |
 | B-4b | M0 부터 3점 쓰기 (1,0,1), 사양 니블 | `50 00 00 FF FF 03 00 0E 00 10 00 01 14 01 00 00 00 00 90 03 00 10 10` | [사양] |
 | B-4c | M10 1점 ON 쓰기, 사양 니블 | `50 00 00 FF FF 03 00 0D 00 10 00 01 14 01 00 0A 00 00 90 01 00 10` | [사양] |
-| B-4x | M0 4점 쓰기, 저장소 인코더 (1바이트/점) | `50 00 00 FF FF 03 00 10 00 10 00 01 14 01 00 00 00 00 90 04 00 01 00 01 01` | [검증] (사양과 다름) |
+| B-4x | M0 4점 쓰기, 저장소 인코더 (니블) | `50 00 00 FF FF 03 00 0E 00 10 00 01 14 01 00 00 00 00 90 04 00 10 11` | [검증] (T10-1 이후 사양과 같음) |
 | B-5 | X1A 1점 비트 읽기 요청 | `50 00 00 FF FF 03 00 0C 00 10 00 01 04 01 00 1A 00 00 9C 01 00` | [검증] |
 | B-6 | ZR100000 1워드 읽기 요청 | `50 00 00 FF FF 03 00 0C 00 10 00 01 04 00 00 A0 86 01 B0 01 00` | [검증] |
 | B-7 | D5000 1워드 읽기 요청 | `50 00 00 FF FF 03 00 0C 00 10 00 01 04 00 00 88 13 00 A8 01 00` | [검증] |
@@ -2003,7 +1989,7 @@ GX Works 의 이더넷 진단(Ethernet diagnostics) 화면에서 연결 상태·
 | B-8 | `0403` 주입 시 저장소 서버 응답 | `D0 00 00 FF FF 03 00 02 00 50 C0` | [검증] (사양은 `C059h` 예상) |
 | B-9 | 점수 0 요청 시 저장소 서버 응답 | `D0 00 00 FF FF 03 00 02 00 51 C0` | [검증] |
 | B-10 | 미지 디바이스 코드 `EEh` 시 저장소 서버 응답 | `D0 00 00 FF FF 03 00 02 00 56 C0` | [검증] |
-| B-11 | D200 1워드 = "AB" (MELSEC 관례) 읽기 응답 데이터 | `... 04 00 00 00 41 42` | [사양]; 저장소 기본 `string_swap:false` 로 쓰면 `42 41` [검증] |
+| B-11 | D200 1워드 = "AB" (MELSEC 관례) 읽기 응답 데이터 | `... 04 00 00 00 41 42` | 생략 시 melsec 배치의 `string_swap` 은 true 라 이 순서. `false` 면 `42 41` (#141) |
 | B-12 | D200..D201 = float 1.5 (MELSEC REAL) 데이터 | `00 00 C0 3F` | [검증] (`endian: CDAB`) |
 | B-13 | 4E: D100 2워드 읽기 (시리얼 1234h) | `54 00 34 12 00 00 00 FF FF 03 00 0C 00 10 00 01 04 00 00 64 00 00 A8 02 00` | [사양], 저장소 미구현 |
 | B-14 | ASCII 3E: D100 2워드 읽기 | `"500000FF03FF000018001004010000D*0001000002"` | [사양], 저장소 미구현 |
@@ -2064,7 +2050,7 @@ LZ `62h`, RD `2Ch` **[사양서 확인 필요]**.
 
 | ID | 항목 | 사양 | 저장소 | 근거 | 영향 |
 |----|------|------|--------|------|------|
-| D-1 | 비트 단위 데이터 형식 (`0401`/`1401` 서브커맨드 `0001`) | 1점 = 니블, 1바이트 2점, 앞 점이 상위 니블 | 1점 = 1바이트 `00`/`01` | [`slmp_stack.c:505-506, 525-526, 750-763, 900-906, 930-936`](../../stacks/slmp/src/slmp_stack.c) | **높음.** 비트 단위 포인트(`unit: "bit"`)는 실 PLC 와 비호환: 1점 ON 쓰기(데이터 `01`)가 PLC 에서 OFF 로 해석되고, 2점 이상 쓰기는 데이터 길이 불일치로 에러, 2점 이상 읽기는 응답 데이터가 `ceil(n/2)` 바이트라 `-ENOSPC`. 1점 읽기만 우연히 동작(ON 이 `0x10` ≠ 0). 워드 단위 경로는 정상 |
+| D-1 | 비트 단위 데이터 형식 (`0401`/`1401` 서브커맨드 `0001`) | 1점 = 니블, 1바이트 2점, 앞 점이 상위 니블 | 해소 (T10-1, #59). `pack_bit_nibbles`. 응답 데이터 최대 1920바이트라 한 번에 3840점까지. 그 위는 `C051` | `slmp_stack.c` | 3840점을 넘는 비트 읽기는 버퍼 한계 |
 | D-2 | 미지원 커맨드/서브커맨드 엔드 코드 | `C059h` (`C050h` 는 ASCII 변환 오류) | `C050h` | [`slmp_types.h:31`](../../stacks/slmp/include/slmp_types.h), [`slmp_stack.c:876-883`](../../stacks/slmp/src/slmp_stack.c) | 낮음 (서버 시뮬만). CTT 가 값 고정 |
 | D-3 | 이상 응답 에러 정보 | 엔드 코드 뒤 9바이트 | 없음 (길이 2) | [`slmp_stack.c:836-858`](../../stacks/slmp/src/slmp_stack.c) | 낮음 (서버 시뮬만). 저장소 클라이언트는 실 PLC 의 에러 정보를 무시하므로 문제없음 |
 | D-4 | 타임아웃 후 연결 처리 | (사양 외 구현 원칙) 3E 는 ID 가 없어 연결 폐기 필요 | 소켓 유지, 재연결 없음 → **stale 응답을 다음 요청 결과로 반환** 재현 | [`slmp_stack.c:644-680`](../../stacks/slmp/src/slmp_stack.c) | **높음.** 잘못된 주소의 값이 조용히 전달될 수 있음. 기본 타임아웃(1 s) < 감시 타이머(4 s) 라 발생 조건이 쉬움 |
@@ -2076,5 +2062,5 @@ LZ `62h`, RD `2Ch` **[사양서 확인 필요]**.
 | D-10 | ZR 번호 기수 | iQ-R 10진, Q 계열 MC 매뉴얼 16진이라는 자료 **[확인 필요]** | 10진 | [`slmp_stack.c:65`](../../stacks/slmp/src/slmp_stack.c) | Q 계열에서 문자열 주소 사용 시 번호 착오 가능 |
 | D-11 | FX5 X/Y 8진 | 8진 | 항상 16진 | [`slmp_stack.c:53`](../../stacks/slmp/src/slmp_stack.c) | FX5 대상 시 숫자로 지정 |
 | D-12 | 응답 에코 검증 | (권장) | 서브헤더만 검사 | [`slmp_stack.c:661-664`](../../stacks/slmp/src/slmp_stack.c) | 낮음 |
-| D-13 | 문자열 기본 바이트 배치 | MELSEC `$MOV` 는 앞 문자 = 하위 바이트 | 기본은 앞 문자 = 상위 바이트 (`string_swap: true` 로 MELSEC 관례) | [`slmp_codec.c:442-445`](../../adapters/slmp/slmp_codec.c) | 중간. 설정으로 해결 가능, 예제 config 는 미지정 |
-| D-14 | 32비트 기본 워드 순서 | MELSEC 는 하위 워드 먼저 (`CDAB`) | 기본 `ABCD` | [`slmp_codec.c:39-43`](../../adapters/slmp/slmp_codec.c) | 중간. 예제 `pressure` 는 `CDAB` 로 올바름 |
+| D-13 | 문자열 기본 바이트 배치 | MELSEC `$MOV` 는 앞 문자 = 하위 바이트 | 해소 (#141). 생략 시 melsec 는 `string_swap` true. legacy 는 false. 직접 준 값이 이김 | `slmp_adapter.c` `read_layout` | — |
+| D-14 | 32비트 기본 워드 순서 | MELSEC 는 하위 워드 먼저 (`CDAB`) | 해소 (#141). 생략 시 `CDAB`. `layout: "legacy"` 는 `ABCD` | `slmp_parse_endian`, `read_layout` | — |

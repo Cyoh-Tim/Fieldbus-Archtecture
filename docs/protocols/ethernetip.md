@@ -69,8 +69,8 @@
   output asm 101(2바이트), config asm 100.
 - 같은 빌드에서 `ctest -L ethernetip` 19/19, `test_eip_stack`, `test_eip_crypto` 통과 확인.
 
-사양상 "정석" 형태이지만 저장소가 받아들이지 않는 프레임(예: 32비트 Run/Idle 헤더가 붙은
-O→T I/O)은 실행 검증이 불가능하므로 **사양 지식으로 작성**했고 그렇게 표시했다.
+O→T 32비트 Run/Idle 헤더는 스택이 받는다 (5.6.4, 5.8.2, T11-1). 실행으로 확인하지 못한 문장은
+**사양 지식으로 작성**했고 그렇게 표시했다.
 
 ### 0.3 TCP 와 UDP — 이 프로토콜은 둘 다 쓴다
 
@@ -87,8 +87,10 @@ O→T I/O)은 실행 검증이 불가능하므로 **사양 지식으로 작성**
 
 [저장소] 상수: `EIP_TCP_PORT_DEFAULT 44818`, `EIP_UDP_IO_PORT_DEFAULT 2222`,
 `EIP_SECURE_PORT_DEFAULT 2221` (`stacks/ethernetip/include/eip_types.h:13-15`).
-⚠ 불일치: 저장소 Adapter 는 **UDP 44818 소켓을 열지 않는다** (`bind_udp()` 는 `udp_io_port` 만 바인드,
-`stacks/ethernetip/src/eip_stack.c:193-215`). 그래서 UDP 브로드캐스트 ListIdentity 로는 발견되지 않는다.
+[저장소] Adapter 는 Class 1 UDP(`udp_io_port`, 기본 2222)와 별도로 **UDP encapsulation 소켓**을
+TCP 와 같은 포트(기본 44818)에 연다 (`bind_udp_encap`, `eip_stack.c`). `bind_ip` 가 비어 있으면
+`INADDR_ANY` 라 브로드캐스트 ListIdentity 를 받는다. 유니캐스트 `bind_ip` 에 bind 하면 그 주소로 온
+유니캐스트는 받지만, Linux 는 브로드캐스트 데이터그램을 그 소켓에 넘기지 않는다.
 
 ### 0.4 리틀 엔디안(little-endian)
 
@@ -308,7 +310,7 @@ UDP 2222 데이터그램
  Scanner(PLC, Originator)                                  Adapter(센서, Target)
    │                                                            │
    │ ① UDP 브로드캐스트 44818: ListIdentity (0x0063)             │
-   │───────────────────────────────────────────────────────────▶│  [저장소: UDP 44818 없음 → TCP 로만 응답]
+   │───────────────────────────────────────────────────────────▶│  [저장소: UDP encapsulation 소켓이 응답. bind 는 위 0.3]
    │◀─────────── ListIdentity 응답: vendor/product/serial/name ──│  build_list_identity()
    │                                                            │
    │ ② TCP connect 44818                                        │
@@ -702,8 +704,8 @@ TCP 경로에서는 스트림 버퍼가 Length 만큼 찰 때까지 기다리므
 |---|---|---|---|---|
 | 0x0000 | NOP | TCP | 아니오 | ⚠ 응답을 보냄 (사양: **응답 없음**) |
 | 0x0004 | ListServices | TCP/UDP | 아니오 | 지원 |
-| 0x0063 | ListIdentity | TCP/UDP | 아니오 | TCP 만 (UDP 44818 소켓 없음) |
-| 0x0064 | ListInterfaces | TCP/UDP | 아니오 | ⚠ 미구현 → status 0x0001 |
+| 0x0063 | ListIdentity | TCP/UDP | 아니오 | TCP 와 UDP 44818 (`service_udp_encap`) |
+| 0x0064 | ListInterfaces | TCP/UDP | 아니오 | status 0, 아이템 0개 (`00 00`) |
 | 0x0065 | RegisterSession | TCP | (발급) | 지원 |
 | 0x0066 | UnRegisterSession | TCP | 예 | ⚠ 응답을 보냄 (사양: 응답 없이 TCP 종료) |
 | 0x006F | SendRRData | TCP | 예 | 지원 (UCMM) |
@@ -784,28 +786,30 @@ Target 이 0~그 값 사이 무작위로 늦게 응답하도록 한다 — 브�
        0C 00                        Type ID = 0x000C
        30 00                        Length = 48
        01 00                        Encap protocol version = 1
-       00 00 00 00 00 00 00 00      Socket Address 16바이트 ← ⚠ 저장소는 전부 0
+       00 02 AF 12 C0 A8 00 0A      Socket Address ← 도착 주소 또는 bind (빅 엔디안, 아래)
        00 00 00 00 00 00 00 00
        CD AB                        Vendor ID = 0xABCD
        0C 00                        Device Type = 0x0C
        01 00                        Product Code = 1
-       01 00                        Revision 1.0
-       00 00                        Status = 0x0000 (⚠ 항상 0, attr 5 와 무관)
+       01 00                        Revision 1.0 (`minor_rev` 기본 0)
+       00 00                        Status = Identity attr 5. Class 1 없고 ACD 없으면 0
        78 56 34 12                  Serial = 0x12345678
        0E 46 69 65 6C 64 62 75 73 53 65 6E 73 6F 72   Name: len 14 "FieldbusSensor"
-       FF                           State = 0xFF (⚠ 항상 0xFF, attr 8 과 무관)
+       03                           State = 0x03 (Operational). `device_state` 기본 3, attr 8 과 같음
 ```
 
-사양대로라면 IP 192.168.0.10 장치의 Socket Address 는 `00 02 AF 12 C0 A8 00 0A 00 00 00 00 00 00 00 00`
+사양대로 IP 192.168.0.10 장치의 Socket Address 는 `00 02 AF 12 C0 A8 00 0A 00 00 00 00 00 00 00 00`
 (family 2, port 0xAF12=44818, IP C0.A8.00.0A — 모두 빅 엔디안) 이다.
-⚠ 불일치: 저장소는 소켓 주소를 0 으로(`eip_encap.c:40-42` 주석 "zeros ok for unit tests"), Status 를 0 으로,
-State 를 0xFF 로 고정한다.
+[저장소] `build_list_identity()` 는 그 형식으로 쓴다. 주소는 요청이 도착한 인터페이스
+(`encap_local_ip`, UDP 는 `IP_PKTINFO`)가 있으면 그 값, 없으면 `bind_ip` 다. 둘 다 유니캐스트가
+아니면 0 이다. Status 는 `eip_identity_status` (Exclusive Owner Class 1 이면 Owned bit0,
+ACD 이면 bit8). State 는 `eip_identity_state` 이고 기본은 3 이다. 0xFF 로 고정하지 않는다.
 
 #### 5.2.4 ListInterfaces (0x0064)
 
 [사양] 비-CIP 인터페이스 목록. 대부분 장치는 **아이템 0개** (`00 00`) 로 응답하면 된다.
-⚠ [저장소] 미구현 — 응답 status 0x0001 (검증: `64 00 00 00 ... 01 00 00 00 ...`). 저장소 문서도 "DUT not implemented"
-로 명시한다 (`docs/ctt_eip_bundle.md` 4장).
+[저장소] `EIP_CMD_LISTINTERFACES` 는 encapsulation status 0 과 아이템 개수 0 (`00 00`) 을 돌려준다
+(`eip_encap.c`). CTT YAML 은 아직 없다 (`docs/ctt_eip_bundle.md` 4장).
 
 #### 5.2.5 RegisterSession (0x0065)
 
@@ -1160,25 +1164,15 @@ Class 1 연결의 크기는 **I/O 데이터 + 16비트 시퀀스 카운트(2) + 
 관례적인 Class 1 에서 O→T 는 Run/Idle 헤더가 있고 T→O 는 없다(modeless). 그래서 출력 2바이트·입력 4바이트
 장치라면 표준 스캐너는 **O→T = 2+2+4 = 8, T→O = 4+2 = 6** 을 요청한다. (Class 0 은 시퀀스 카운트가 없다.)
 
-[저장소] `conn_size_from_net()` 은 16비트면 `& 0x1FF`, 32비트면 `& 0xFFFF` 로 크기만 꺼내고 Type/Priority/F-V 는
-**무시** 한다 (`eip_cm.c:34-40`). `conn_size_matches()` 는 **크기 == Assembly 크기 또는 Assembly 크기 + 2** 만
-허용한다 (`eip_cm.c:42-45`). 즉 저장소는 "시퀀스 카운트 있음, Run/Idle 헤더 없음" 형식만 받는다.
+[저장소] `conn_size_from_net()` 은 16비트면 `& 0x1FF`, 32비트면 `& 0xFFFF` 로 **크기**만 꺼낸다
+(`eip_cm.c`). Priority 와 Fixed/Variable 은 보지 않는다. **Type** 은 본다. 멀티캐스트(1)와 예약(3)은
+거절한다. O→T 는 `0x01`/`0x0123`, T→O 는 `0x01`/`0x0124` (`ncp_conn_type`). Null(0)과 point-to-point(2)는
+받는다. CTT 와 단위 테스트는 NCP 에 크기만 넣으므로 Type 이 Null 이다.
 
-⚠ **불일치 (상호운용 최대 위험)**: 표준 O→T 크기(데이터+6)를 보내면 거절된다. 검증:
-
-```
-O→T NCP = 0x4808 (2바이트 출력 + seq 2 + Run/Idle 4 = 8)
-응답 CIP: D4 00 20 01 09 01
-          │  │  │  │  └──┴─ Extended status 0x0109 (Invalid connection size)
-          │  │  │  └─ Additional status size = 1 워드
-          │  │  └─ General status 0x20 (⚠ 사양은 0x01 Connection failure)
-          │  └─ Reserved
-          └─ Reply 0x54|0x80
-```
-
-Rockwell Generic Ethernet Module, CODESYS 스캐너 같은 상용 Originator 는 기본적으로 O→T 에 32비트 헤더를 쓰므로
-이 저장소 Adapter 와 **그대로는 연결되지 않을 가능성이 높다** (11.6, 부록 D). 이 저장소 자체 EDS 도
-O→T 헤더를 "32-bit run/idle" 로 선언한다 (10.6).
+O→T 크기는 Assembly, Assembly+2(시퀀스만), Assembly+6(시퀀스 2 + Run/Idle 4) 을 받는다 (`o2t_size_ok`).
+T→O 는 Assembly 또는 Assembly+2 (modeless) 만이다. 그 밖은 `0x01`/`0x0109`. Run/Idle 연결은
+`o2t_run_idle` 이 켜지고, I/O 경로가 32비트 헤더를 벗긴다 (5.8.2, 6.8). EDS Connection1 도 O→T 32비트
+Run/Idle 을 선언한다 (10.6).
 
 #### 5.6.5 Transport Type/Trigger 바이트 [사양]
 
@@ -1296,7 +1290,7 @@ D4 00 00 00        Reply 0xD4, Success
 11 22 33 44        T→O Connection ID = 0x44332211 (요청값 에코)
 34 12 01 00        Serial 0x1234, Vendor 0x0001
 99 00 00 00        Originator Serial
-40 1F 00 00        O→T API = 8000 µs (⚠ 저장소는 RPI 를 그대로 에코)
+40 1F 00 00        O→T API = 8000 µs (요청이 최소의 배수라 그대로. 배수가 아니면 올림, 최소 미만은 0x0112)
 40 1F 00 00        T→O API = 8000 µs
 00 00              Application Reply Size 0, Reserved
 ```
@@ -1349,8 +1343,9 @@ CIP 응답 (14바이트):
 CE 00 00 00  34 12 01 00  99 00 00 00  00 00
 ```
 
-[저장소] `eip_cm_forward_close()` (`eip_cm.c:284-328`) 는 triad 만 보고 슬롯을 비운다. 경로는 무시.
-⚠ 불일치: triad 가 없어도 **성공** 을 돌려준다 (검증: 같은 FC 두 번째도 `CE 00 00 00 ...`). 사양은 0x01/0x0107.
+[저장소] `eip_cm_forward_close()` 는 triad(serial, vendor, originator serial)가 맞는 슬롯만 비운다.
+맞는 연결이 없으면 `0x01`/`0x0107` (Target connection not found) 이다. 같은 Forward Close 를 두 번 보내면
+두 번째는 실패한다.
 
 ### 5.8 Class 1 UDP I/O 패킷
 
@@ -1382,7 +1377,8 @@ UDP 2222 데이터그램
 
 #### 5.8.2 [저장소] O→T 형식 (검증됨)
 
-저장소는 Run/Idle 헤더 **없는** 형식을 기대한다:
+modeless(O→T 크기 = Assembly 또는 Assembly+2) 연결은 Run/Idle 헤더가 없다. 아래는 그 형식이다.
+Run/Idle 연결(Assembly+6)은 Connected Data 의 CIP 순번 뒤에 32비트 헤더가 더 있다.
 
 ```
 02 00                  Item count 2
@@ -1399,12 +1395,11 @@ AA 55                  출력 데이터 2바이트 → output 이미지 = AA 55
 - 아이템을 순회해 0x8002(ID+순번)와 0x00B1(payload) 를 찾는다. 아이템 길이가 넘치면 드롭.
 - O→T ID 로 슬롯을 찾는다. 없으면 `-ENOENT` (조용히 드롭).
 - **출발지 IP/포트를 매 패킷마다 연결의 T→O 목적지로 덮어쓴다** (`eip_io.c:57-58`).
-- payload 앞 2바이트(CIP 순번)를 **값 확인 없이** 건너뛰고, 나머지를 output 이미지 **앞에서부터** 복사 (`eip_io.c:62-74`).
-- 순번 비교(중복/역순 폐기) 없음, Run/Idle 해석 없음.
+- payload 앞 2바이트는 CIP 순번이다. `o2t_run_idle` 이면 그 다음 4바이트가 Run/Idle 헤더다
+  (리틀 엔디안, bit0 = 1 Run / 0 Idle). Idle 이면 출력 이미지를 0으로 지우고 데이터를 쓰지 않는다.
+  Run 이면 헤더 뒤를 출력 이미지에 복사한다 (`eip_io.c`).
 
-같은 데이터를 사양 형식(Run/Idle 포함)으로 보내면 어떻게 되나? (정적 분석) — `B1 00 08 00 01 00 01 00 00 00 AA 55` 이면
-seq 2바이트를 건너뛴 뒤 `01 00 00 00 AA 55` 6바이트 중 output_size(2) 만큼 `01 00` 을 복사한다. 즉 **Run/Idle 헤더가
-출력 데이터로 들어간다.** (그 전에 FO 단계에서 크기 검사로 거절되므로 실제로 이 상황까진 오지 않는다.)
+modeless 예는 헤더가 없다. Run/Idle 연결에서 헤더를 출력 데이터로 복사하지 않는다.
 
 #### 5.8.3 [저장소] T→O 형식 (검증됨)
 
@@ -1536,18 +1531,19 @@ while (rx_len >= 24) {
 1. len < 36(40)                   → 0x20 (ext 0)
 2. path size 넘침                  → 0x04
 3. 경로에 output 과 input 인스턴스가 모두 있나 → 아니면 0x05 (ext 0)
-4. o2t/t2o 크기 == asm 또는 asm+2 → 아니면 0x20 + ext 0x0109
-5. triad 중복                      → 0x01 + ext 0x0100
-6. 빈 슬롯 (최대 32)               → 없으면 0x02 (ext 0)
-7. 연결 ID: 요청값≠0 이면 에코, 0 이면 0x2000000n
-8. watchdog_us = eip_class1_watchdog_us(O→T RPI 또는 cfg.rpi_us, multiplier)
-9. last_rx_ns = now  (워치독 즉시 장전)
-10. 성공 응답 (API = RPI 에코)
+4. O→T 크기 == asm, asm+2, asm+6(Run/Idle). T→O == asm 또는 asm+2 → 아니면 0x01 + ext 0x0109
+5. RPI 가 최소(`cfg.rpi_us`, 없으면 8000 µs) 미만 → 0x01 + 0x0112 (추가 상태에 최소 RPI). 수락이면 API 는 그 최소의 배수로 올림
+6. NCP Type 멀티캐스트/예약 → O→T 0x0123, T→O 0x0124
+7. triad 중복                      → 0x01 + ext 0x0100
+8. 이미 Exclusive Owner           → 0x01 + ext 0x0106
+9. 빈 슬롯 (최대 32)               → 없으면 연결 자원 부족
+10. 성공 응답의 O→T/T→O API 는 5번의 값 (요청 RPI 를 그대로 에코하지 않음)
 ```
 
-검사하지 않는 것: transport class/trigger, electronic key, RPI 범위, NCP type/priority/fixed-variable, 소유권(Exclusive
-Owner 중복 — 다른 triad 면 같은 Assembly 로 연결이 여러 개 생긴다; `class1_lifetime_dual.yaml` 이 이 동작을 고정),
-config 데이터.
+`class1_lifetime_dual.yaml` (`EIP-A-CM-003`) 은 둘째 Exclusive Owner Forward Open 이
+`cip_status` 1 이고, 첫 연결을 닫으면 Class 1 이 내려가는 동작을 고정한다. 두 연결이 같이 유지되지 않는다.
+NCP 의 Priority 와 Fixed/Variable 은 보지 않는다. RPI 최소보다 짧은 요청은
+`rpi_below_minimum.yaml` (`EIP-A-CM-005`) 가 `ext_status` `0x0112` 로 고정한다.
 
 ### 6.4 연결 타임아웃 계산
 
@@ -1603,9 +1599,10 @@ else {
 - 실효 최소 주기 = `cycle_ms`. RPI 가 사이클보다 짧으면(예: RPI 2 ms, cycle 8 ms) 8 ms 마다 1개만 나간다.
 - RPI 가 사이클의 배수가 아니면 송신 간격이 사이클 단위로 **양자화** 되어 흔들린다 (예: RPI 10 ms, cycle 8 ms → 8/16 ms 간격 혼재).
 - 저장소 에이징 결과(8 ms 사이클 편차 0.1 ms, `CLAUDE.md`) 는 **RPI = cycle 배수** 일 때의 이야기다.
-- FO 응답의 API 는 RPI 를 그대로 돌려준다 — 실제로 지킬 수 없는 RPI 도 "수락" 한다. 사양은 지원 못 하는 RPI 에 0x01/0x0112
-  (허용 RPI 포함) 로 거부하거나, 수락한다면 API 에 실제 생산 주기를 넣게 되어 있다. Originator 는 T→O 타임아웃을
-  API × 4 × 2^N 으로 계산하므로, API 를 요청 RPI 로 에코하면 8 ms 폴링에서는 곧바로 타임아웃이 난다.
+- 최소(`cfg.rpi_us`, 없으면 8000 µs)보다 짧은 RPI 는 `0x01`/`0x0112` 로 거절하고, 추가 상태 6워드에
+  type 2(최소)와 그 최소 RPI 를 O→T·T→O 양쪽에 넣는다 (`rpi_actual_us`, `cm_err_rpi`). 수락하면 API 는
+  요청값을 그 최소의 배수로 올린 값이다. `eip_io_produce` 는 그 API 를 주기로 쓰지만, 호출은
+  `poll_cycle` 안이라 사이클보다 짧은 간격은 사이클에 묶인다.
 
 같은 poll 안에서 순서는 `accept → TCP → UDP 수신 → 워치독 → 생산 → 송신(flush) → LLDP → TLS` 다 (`eip_stack.c:594-620`).
 
@@ -1622,7 +1619,8 @@ Input Only/Listen Only 의 O→T 경로에는 입력 Assembly 대신 **벤더가
 (예: OpENer 샘플은 이를 위한 별도 인스턴스를 둔다; 번호 관례는 벤더마다 다름). EDS 의 Connection 항목에 선언한다.
 
 [저장소] 는 경로에 output **과** input 인스턴스가 **둘 다** 있어야 통과하므로 Input Only / Listen Only 를 **지원하지 않는다**
-(검증: O→T 자리에 198 → `D4 00 05 01 00 00`). 멀티캐스트 T→O 도 없다 (NCP type 무시, 목적지는 항상 유니캐스트).
+(검증: O→T 자리에 198 → 거절). 멀티캐스트 T→O 는 생산하지 않는다. NCP Type 이 멀티캐스트(1) 또는 예약(3)이면
+Forward Open 을 `0x01`/`0x0124` 로 거절한다 (5.6.4). 수락된 T→O 목적지는 유니캐스트다.
 
 ### 6.7 중복 Forward Open, Forward Close, 해제 시 동작
 
@@ -1639,8 +1637,8 @@ Input Only/Listen Only 의 O→T 경로에는 입력 Assembly 대신 **벤더가
 
 O→T 32비트 헤더의 bit 0 이 1 이면 Run — PLC 가 RUN 모드라 출력이 유효. 0 이면 Idle — PLC 가 PROGRAM 모드 등이라
 장치는 출력을 "Idle 상태 값" 으로 둬야 한다 [사양]. 헤더가 없는 연결(modeless)은 데이터가 오면 곧 Run 으로 간주
-(사양서 확인 필요). **[저장소] 는 Run/Idle 개념이 없다** — 받은 데이터를 무조건 출력 이미지에 쓴다.
-센서처럼 출력이 "트리거" 정도인 장치에서도, PLC 가 PROGRAM 모드로 가면 Idle 로 알려 주는 정보를 잃는 셈이다.
+(사양서 확인 필요). **[저장소]** 는 O→T 크기가 Assembly+6 인 연결에서 이 헤더를 본다.
+bit0 이 0 이면 출력 이미지를 0으로 지운다 (`eip_io.c`). modeless 연결에는 헤더가 없다.
 
 ### 6.9 [저장소] 스레드와 락
 
@@ -1788,7 +1786,10 @@ CIP status 0x05 다 (검증 5.5.4).
 | 입력 | 결과 |
 |---|---|
 | Encap Length > 실제 바이트 | 응답 없음 (`-EINVAL`) |
-| 모르는 Encap 명령 / ListInterfaces / SendUnitData | Encap status 0x0001 |
+| 모르는 Encap 명령 | Encap status 0x0001 |
+| ListInterfaces | status 0, 아이템 0개 |
+| SendUnitData, 등록된 세션 | encapsulation 응답 없음 (Class 3 미구현) |
+| SendUnitData, 세션 없음/남의 세션 | Encap status 0x0064 |
 | 세션 없이/남의 세션으로 SendRRData | Encap status 0x0064 |
 | CPF 아이템 길이 넘침, CIP 없음 | Encap status 0x0001 (데이터 없음) |
 | CIP path size 넘침 / 모르는 세그먼트 | CIP 0x04 |
@@ -2151,7 +2152,7 @@ core/main.c:41  fb_run()
 ```
 
 어댑터 등록은 `core/adapter_registry.c:29` 한 줄뿐이다 — 코어는 EtherNet/IP 를 전혀 모른다 (`CLAUDE.md` 규칙).
-(`core/scheduler.c:28` `scheduler_run()` 도 같은 모양의 루프를 가진다.)
+사이클 루프는 `run_cycle_loop` 하나다. `core/scheduler.c` 는 없다 (T6, #224).
 
 ### 10.5 config: protocol_params 와 points
 
@@ -2168,7 +2169,7 @@ core/main.c:41  fb_run()
 | `input_assembly` / `output_assembly` / `config_assembly` | 150 / 101 / 100 | Assembly 번호 |
 | `assembly_instance` | | 옛 키 → input_assembly |
 | `input_size` / `output_size` | 256 / 256 | 이미지 바이트 (points 가 더 필요하면 자동 확장) |
-| `rpi_us` | 8000 | FO 에 RPI 0 일 때 기본 |
+| `rpi_us` | 8000 | 장치 최소 Class 1 RPI(µs). 더 짧으면 `0x01`/`0x0112`. 수락 시 이 값의 배수로 API 를 올림 |
 | `security_class` | 0 | 0/1/2. 자체 보안 프로파일 (7장). ODVA CIP Security 아님 |
 | `psk_hex` | | 64 hex. `security_class` ≥ 1 필수 |
 | `secure_tcp_port` | 2221 | TLS |
@@ -2177,7 +2178,8 @@ core/main.c:41  fb_run()
 | `iface`, `lldp_enable`, `lldp_tx_interval_sec`, `acd_enable` | "", true, 30, true | LLDP/ACD |
 | `mock` | false | true 면 소켓 없음 (테스트) |
 
-`major_rev`/`minor_rev` 는 config 키가 없다 (어댑터가 1/0 고정, `ethernetip_adapter.c:161-162`). `config_size` 도 키가 없다(1바이트).
+`major_rev` 는 config 키가 없다 (어댑터가 1 고정, `ethernetip_adapter.c` `eip_init`). `minor_rev` 는
+`protocol_params.minor_rev` 를 읽고, 없거나 숫자가 아니면 0 이다. `config_size` 도 키가 없다(1바이트).
 
 **points** — `address.ethernetip` 의 세 가지 형태 (`parse_points()`, `ethernetip_adapter.c:71-135`):
 
@@ -2201,7 +2203,7 @@ Adapter 역할의 핵심 규칙 (`eip_read_point()` `:418-461`, `eip_write_point
 
 ```
 input_assembly 150 / input_size 512   → T→O 514바이트(seq 포함) → Large Forward Open 필요 (5.6.8)
-output_assembly 101 / output_size 128 → O→T 130 허용 (Run/Idle 포함 134 는 거절 ⚠)
+output_assembly 101 / output_size 128 → O→T 130(데이터+시퀀스)과 134(Run/Idle 포함) 둘 다 허용
 security_class 1 + psk_hex 11…11      → FO/Set/Close 에 0x00C1 MAC 필요 → 상용 스캐너 불가
 mock: true                            → 소켓을 열지 않음! 데몬으로 돌려도 네트워크에 안 보임
 points:
@@ -2222,7 +2224,7 @@ RPI 범위로 연결할 수 있다" 를 알게 해 준다. [`stacks/ethernetip/e
 | 섹션 | 내용 | 코멘트 |
 |---|---|---|
 | `[File]` | 설명, 날짜, Revision 1.1 | |
-| `[Device]` | VendCode 43981(0xABCD), ProdType 12, ProdCode 1, MajRev 1, **MinRev 1**, ProdName | ⚠ 스택 Identity minor rev 는 0 (어댑터 고정) → 전자키 minor 검사 시 불일치 |
+| `[Device]` | VendCode 43981(0xABCD), ProdType 12, ProdCode 1, MajRev 1, **MinRev 0**, ProdName | 예제 Identity 1.0 과 같다. `minor_rev` 를 config 로 바꾸면 EDS 와 어긋날 수 있다 |
 | `[Device Classification]` | `Class1 = EtherNet/IP` | |
 | `[Params]` | Param1 "Input Size" | 링크 경로가 placeholder |
 | `[Assembly]` | Assem100 Config(1), Assem101 Output(128), Assem150 Input(512) | |
@@ -2231,34 +2233,27 @@ RPI 범위로 연결할 수 있다" 를 알게 해 준다. [`stacks/ethernetip/e
 | `[Capacity]` | MaxIOConnections 32 등, `TSpec1 = TCP, 44818` | ⚠ TSpec 은 보통 `TxRx, 연결크기, 초당패킷` 형식 (사양서 확인 필요) |
 | `[LLDP Management]` | 클래스 0x109 | |
 
-**Connection1 해석** [사양의 EDS Connection 항목 필드 순서 — 사양서 확인 필요]:
-`trigger&transport(DWORD), connection params(DWORD), O→T RPI, O→T size, O→T format, T→O RPI, T→O size, T→O format,
-config1 size, config1 format, config2 size, config2 format, name, help, path`.
+**Connection1** 은 15칸이다. RPI 칸은 `Param2` (UDINT, 단위 µs, 최소 8000, 기본 8000)를
+O→T 와 T→O 가 같이 가리킨다. 경로는 `20 04 24 64 2C 65 2C 96` (Assembly, config 100, O→T 101, T→O 150).
 
-- 첫 DWORD `0x04010002`: bit 1 = Class 1, bit 16 = Cyclic, bit 24-27 의 값 4 = Exclusive Owner (OpENer 샘플 EDS 와 같은 값).
-  EDS 주석은 "Exclusive Owner" 라고만 적었다.
-- 둘째 DWORD `0x44640405`: bit 0 O→T fixed, bit 2 T→O fixed, **bit 8-10 = 4 → O→T 헤더 = 32비트 Run/Idle**, bit 12-14 = 0 →
-  T→O pure data, bit 16-19 = 4 → O→T P2P, bit 20-23 = 6 → T→O multicast/P2P, bit 24-31 = scheduled 우선순위.
-  EDS 주석은 이것을 "trigger & transport" 라고 잘못 부른다.
-- ⚠ **EDS 는 O→T 32비트 Run/Idle 헤더를 선언하지만 스택은 그 형식을 거절한다** (5.6.4). 이 EDS 로 설정한 스캐너는
-  O→T 크기 = 128+6 = 134 를 보내고 0x0109 로 실패할 것으로 예상된다(정적 분석; 실기 미검증).
-- 이후 필드 `1000000,8000, 128, 1000000,8000, 512, ,, ,Assem100,,Assem101,Assem150,,` 는 위 필드 순서와 칸 수가 맞지 않는다
-  (RPI 자리에 두 값, format 자리에 크기 등). EZ-EDS 류 검사기로 검증이 필요하다. 표준에 가까운 모양 예:
+- 첫 DWORD `0x04010002`: bit 1 = Class 1, bit 16 = Cyclic, bit 24-27 의 값 4 = Exclusive Owner.
+  OpENer 샘플 EDS 의 Exclusive Owner 값은 `0x84010002` 이다. bit31 이 다르다. 이 파일의 값과 같지 않다.
+- 둘째 DWORD `0x44440405`: O→T 는 32비트 Run/Idle, T→O 는 pure data, O→T·T→O 연결 종류는 point-to-point
+  (bit 20-23 = 4). multicast/P2P(6) 가 아니다. 스택도 T→O 멀티캐스트를 거절한다 (5.6.4, T11-5).
+- O→T Run/Idle 선언은 스택과 맞다. 출력 128바이트면 O→T 크기 134(128+6)를 받는다 (5.6.4).
 
 ```
 Connection1 =
-    0x04010002,                 $ trigger & transport: Class1, cyclic, exclusive owner
-    0x44640405,                 $ conn params: O→T 32bit run/idle, T→O pure data, ...
-    ,,Assem101,                 $ O→T RPI(기본), size(비움 = Assembly 크기), format(Assembly 참조)
-    ,,Assem150,                 $ T→O RPI, size, format
-    ,,                          $ config part 1
-    ,,                          $ config part 2
-    "Exclusive Owner",          $ name
-    "",                         $ help
-    "20 04 24 64 2C 65 2C 96";  $ path: config 100, O→T 101, T→O 150
+    0x04010002,         $ trigger & transport: Class 1, cyclic, exclusive owner
+    0x44440405,         $ O->T 32-bit Run/Idle, T->O P2P only
+    Param2,,Assem101,   $ O->T RPI, size, format
+    Param2,,Assem150,   $ T->O RPI, size, format
+    ,,                  $ config 1
+    ,,                  $ config 2
+    "Exclusive Owner",
+    "",
+    "20 04 24 64 2C 65 2C 96";
 ```
-
-(스택이 Run/Idle 을 지원하지 않는 동안에는 둘째 DWORD 의 O→T 헤더 비트를 "pure data" 로 바꾸는 것이 EDS-스택 일관성에 맞다.)
 
 ### 10.7 이 저장소에만 있는 동작 (알아 둘 것)
 
@@ -2277,8 +2272,9 @@ Connection1 =
 | Class 3 연결형 explicit (SendUnitData) | 없음 |
 | Unconnected Send 라우팅 / Multiple Service Packet | 없음 |
 | Input Only / Listen Only / 멀티캐스트 T→O / COS | 없음 |
-| Run/Idle 헤더 | 없음 (⚠ 상호운용 영향 큼) |
-| ListInterfaces, UDP 44818 ListIdentity | 없음 |
+| Run/Idle 헤더 | O→T 크기 Assembly+6 이면 해석. Idle 은 출력 0 (5.8.2) |
+| ListInterfaces | 있음. status 0, 아이템 0개 |
+| UDP 44818 ListIdentity | 있음 (`bind_udp_encap`). `bind_ip` 가 유니캐스트면 브로드캐스트는 그 소켓에 안 들어온다 (0.3) |
 | ODVA CIP Security (TLS/DTLS, 인증서, 0x5D/0x5F) | 없음. 있는 것은 자체 보안 프로파일뿐 (7장) |
 | DLR (링), CIP Sync (PTP), CIP Motion, CIP Safety | 없음 |
 | LLDP 실제 송신/수신, 실제 ACD(ARP) | 없음 |
@@ -2358,8 +2354,9 @@ steps:
 ```
 
 시나리오 카탈로그(`EIP-A-*`)와 커버리지 갭은 [`docs/ctt_eip_bundle.md`](../ctt_eip_bundle.md),
-[`docs/ctt_odva_matrix.md`](../ctt_odva_matrix.md) 가 정본이다. 갭으로 명시된 것: ListInterfaces, Originator 태그 R/W,
-자체 보안 프로파일 TLS-PSK (`security_class` 2), Ethernet Link/Port 시나리오. ODVA CIP Security 시나리오는 없다.
+[`docs/ctt_odva_matrix.md`](../ctt_odva_matrix.md) 가 정본이다. ListInterfaces 는 스택이 status 0 · 아이템 0개로
+답하고, CTT YAML 은 없다. 그 밖 갭: Originator 태그 R/W, 자체 보안 프로파일 TLS-PSK (`security_class` 2),
+Ethernet Link/Port 시나리오. ODVA CIP Security 시나리오는 없다.
 
 ### 11.4 퍼징
 
@@ -2408,12 +2405,12 @@ PR CI 는 타깃당 60초(`.github/workflows/ci.yml`), 주간 1시간 캠페인(
 | Configuration Instance / Size | 100 / 0 |
 | RPI | cycle_ms 의 배수 (예: 8 ms) |
 
-예상 결과: Generic Module 은 O→T 에 Run/Idle 헤더를 붙이므로 FO 가 `0x0109`(연결 크기) 로 거절될 가능성이 높다 (5.6.4).
+예상 결과: Generic Module 의 O→T Run/Idle(출력 크기+6)은 스택이 받는다 (5.6.4).
 입력이 511바이트를 넘으면 Large FO 가 필요하다. `security_class` ≥ 1 (자체 보안 프로파일) 이면 MAC 이 없어 `0x0F`.
 
 **CODESYS EtherNet/IP Scanner** — EDS 를 디바이스 저장소에 설치하고 스캐너 아래에 추가. 저장소 절차:
 [`docs/codesys_master_io.md`](../codesys_master_io.md) 4장, 설정 [`config/example.codesys.ethernetip.json`](../../config/example.codesys.ethernetip.json).
-같은 Run/Idle·EDS 문제(10.6)를 먼저 해결해야 할 것으로 보인다. 저장소 문서상 현재 CODESYS 경로는 RegisterSession 프로브
+EDS Connection1 은 10.6 과 같다. 저장소 문서상 현재 CODESYS 경로는 RegisterSession 프로브
 ("stand-in") 수준이다 ([`docs/sw_master_io.md`](../sw_master_io.md)).
 
 **저장소 자체 소프트웨어 마스터** — [`examples/sw_master.py`](../../examples/sw_master.py) `--protocol ethernetip`:
@@ -2500,8 +2497,8 @@ EtherNet/IP 기본 프로토콜(CIP Security 없이)은 **인증·암호화가 �
   ([`docs/ctt_eip_bundle.md`](../ctt_eip_bundle.md)).
 - SOC(Statement of Compliance) 초안: [`docs/ethernetip_soc.md`](../ethernetip_soc.md). 이 초안의 객체 표는 **저장소 구현 설명** 이며,
   4장·부록 D 의 불일치(QoS 속성 번호, TCP/IP attr 10/11, Identity attr 17 등)가 CT 에서 지적될 수 있는 항목이다.
-- 인증을 목표로 한다면 최소한 부록 D 의 "상호운용" 항목(Run/Idle, UDP ListIdentity, T→O 즉시 생산, FO 에러 형식, Forward Close
-  not found, NOP/Unregister 무응답, ListInterfaces)을 먼저 정리해야 한다.
+- 인증을 목표로 한다면 부록 D 에 남은 불일치를 먼저 본다. Run/Idle, UDP ListIdentity 소켓, Forward Close
+  not found(`0x0107`), ListInterfaces(빈 목록)는 지금 코드에 있다 (0.3, 5.2.3, 5.2.4, 5.7, 5.8.2).
 
 ---
 
@@ -2720,23 +2717,23 @@ EtherNet/IP 기본 프로토콜(CIP Security 없이)은 **인증·암호화가 �
 
 | # | 항목 | 사양 | 저장소 | 근거 | 영향 |
 |---|---|---|---|---|---|
-| D1 | O→T Run/Idle 32비트 헤더 | Class 1 O→T 관례 형식, 크기에 +4 | 미지원: 크기 asm 또는 asm+2 만 허용, payload 에서 헤더 미제거 | `eip_cm.c:42-45`, `eip_io.c:62-74` | **I 높음** |
-| D2 | EDS vs 스택 | EDS 가 장치 동작과 일치해야 | EDS 는 O→T 32bit header 선언, Connection 필드 정렬 이상, MinRev 1 vs Identity 0 | `FieldbusSensor.eds` | I, C |
+| D1 | O→T Run/Idle 32비트 헤더 | Class 1 O→T 관례 형식, 크기에 +4 | 해소 (T11-1, #109). asm / asm+2 / asm+6 수락. Idle 이면 출력 0 | `o2t_size_ok`, `eip_io.c` | — |
+| D2 | EDS vs 스택 | EDS 가 장치 동작과 일치해야 | 해소 (T11-2, #111). MinRev 0, Connection1 15칸, RPI 는 Param2, 경로는 `20 04 24 64 2C 65 2C 96`. 첫 DWORD `0x04010002` 는 OpENer EO `0x84010002` 와 bit31 이 다름 | `FieldbusSensor.eds` | — |
 | D3 | T→O 생산 시작/목적지 | 연결 직후, Originator IP:2222/Sockaddr/멀티캐스트 | 첫 O→T 수신 후, 마지막 O→T 출발지로 | `eip_io.c:57-58,111` | I, S |
 | D4 | O→T 연결 ID 선택 | Target 선택 | 요청값 ≠0 이면 에코, 아니면 순차 | `eip_cm.c:228-233` | I, S |
 | D5 | FO 실패 응답 형식 | general 0x01 + ext, 데이터에 triad + remaining path size | general 0x20/0x05/0x02 사용, 데이터 없음 | `eip_cm.c:8-20,136,194,207` | I, C |
-| D6 | FO 검사 항목 | transport/trigger, NCP, e-key, RPI, 소유권 | 미검사 | `eip_cm.c:127-250` | C |
+| D6 | FO 검사 항목 | transport/trigger, NCP, e-key, RPI, 소유권 | RPI 최소 미만은 0x0112, 수락 시 API 는 최소의 배수. NCP Type 1/3 은 0x0123/0x0124. Exclusive Owner 중복은 0x0106. Priority·Fixed/Variable 은 보지 않음 | `eip_cm.c` `eip_cm_forward_open` | C |
 | D7 | Input Only / Listen Only / 멀티캐스트 | 지원 권장 | 미지원 | `eip_cm.c:106-125` | I |
-| D8 | Forward Close not found | 0x01/0x0107 | 성공 | `eip_cm.c:297-327` | C |
+| D8 | Forward Close not found | 0x01/0x0107 | 해소 (#118). triad 가 없으면 `0x01`/`0x0107` | `eip_cm_forward_close` | — |
 | D9 | 초기 워치독 | 첫 패킷 전 여유(구현 관례, 사양서 확인) | FO 즉시 RPI×배수 | `eip_cm.c:248-249` | I |
 | D10 | Class 1 순번 규칙 | encap 순번/CIP 순번으로 중복·역순 폐기 | 미검사 | `eip_io.c:59-67` | C |
 | D11 | UDP I/O 출발지 | Originator IP 와 일치 확인 (권장) | 미검사, 매 패킷 목적지 갱신 | `eip_io.c:57-58` | S |
-| D12 | UDP 44818 ListIdentity | 필수(발견) | 소켓 없음 | `eip_stack.c:193-215` | I, C |
-| D13 | ListIdentity 필드 | Socket Address, Status, State 실제 값 | 0 / 0 / 0xFF 고정 | `eip_encap.c:40-62` | C |
+| D12 | UDP 44818 ListIdentity | 필수(발견) | 소켓 있음 (`bind_udp_encap`). `bind_ip` 유니캐스트면 브로드캐스트는 그 소켓에 안 들어옴 | `eip_stack.c` | I |
+| D13 | ListIdentity 필드 | Socket Address, Status, State 실제 값 | 해소 (T11-4, #121). 주소는 도착/bind, Status 는 `eip_identity_status`, State 기본 3 | `build_list_identity` | — |
 | D14 | NOP | 응답 없음 | 응답 | `eip_encap.c:319-322` | C |
 | D15 | UnRegisterSession | 응답 없이 TCP 종료 | 응답, TCP 유지 | `eip_encap.c:342-352` | C |
 | D16 | RegisterSession 버전 | 1 아니면 0x0069 | 검사 없이 에코 | `eip_encap.c:331-339` | C |
-| D17 | ListInterfaces | 아이템 0 응답 | 0x0001 | `eip_encap.c:384-387` | C |
+| D17 | ListInterfaces | 아이템 0 응답 | 해소. status 0, 아이템 개수 0. CTT YAML 은 없음 | `eip_encap.c` | — |
 | D18 | SendUnitData / Class 3 | 지원(대부분 장치) | 미지원, 그런데 Class 3 FO 는 수락 | `eip_encap.c`, `eip_cm.c:176` | I, C |
 | D19 | Identity Status | Owned=bit0, Ext. device status | 연결 시 0x0004(Configured) | `eip_cip.c:78` | C |
 | D20 | Identity State (ACD) | 2 = Standby | ACD 시 2 를 "Minor Recoverable Fault" 로 사용 | `eip_cip.c:110-111` | C |
@@ -2754,7 +2751,7 @@ EtherNet/IP 기본 프로토콜(CIP Security 없이)은 **인증·암호화가 �
 | D32 | 0x5E 보안 객체 | Vol 8 속성 | 저장소 고유 속성 | `eip_cip.c:519-546` | I, C |
 | D33 | ODVA CIP Security | TLS/DTLS 전체 세션 | 자체 보안 프로파일만 (HMAC CPF 0x00C1 + TLS-PSK, 평문 병존, I/O 무보호, replay 방지 없음). ODVA CIP Security 아님 | `eip_sec.c` | S, I |
 | D34 | Assembly Set | 길이 정확히, 소유 연결 시 거부 | 절단/부분 쓰기, 입력 Assembly 도 허용 | `eip_path_asm.c:271-283` | C, S |
-| D35 | FO 응답 API | 실제 지킬 주기 | RPI 에코 (사이클 양자화 무시) | `eip_cm.c:274-277`, 6.5 | I |
+| D35 | FO 응답 API | 실제 지킬 주기 | 최소 미만은 `0x01`/`0x0112`(허용 RPI 포함). 수락 시 API 는 최소의 배수. 생산 호출은 여전히 `poll_cycle` (6.5) | `rpi_actual_us` | I |
 | D36 | Encapsulation 최대 길이 | 65511 | 8192 초과 시 연결 끊음 | `eip_stack.c:498-501` | C |
 | D37 | Originator 태그 R/W | Logix 는 0x4C/0x4D | Get/Set_Attribute_Single + 심볼 경로 | `eip_client.c:229-301` | I |
 | D38 | Originator 보안/수신 | — | MAC 미부착, 응답 1회 recv | `eip_client.c:48-140` | I |

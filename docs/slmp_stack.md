@@ -90,7 +90,7 @@ config에서는:
 와이어에서:
 
 - word 일괄: 포인트당 2바이트, **리틀엔디안**
-- bit 일괄: 포인트당 1바이트 (`0x00` / `0x01`)
+- bit 일괄: 1점 = 니블. 1바이트에 2점, 앞 점이 상위 니블 (`0x10` = 첫 점 ON). 홀수 점수면 마지막 하위 니블은 0
 
 어댑터 안 캐시 윈도우는 워드를 **빅엔디안 바이트열**로 들고,
 PLC로 나갈 때만 LE로 바꾼다 (`slmp_encode_batch_write`).
@@ -257,10 +257,11 @@ PLC 가이드는 “raw 255 = 25.5℃”, “float가 CDAB” 같이 제각각�
 |------|------|
 | `data_type` | `uint16`/`float`/`string`/`bool`/… + 별칭 `u16`/`REAL`/`ascii` |
 | `scale` / `offset` | eng = raw * scale + offset |
-| `endian` | `ABCD`/`BADC`/`CDAB`/`DCBA` (또는 byte_order+word_order) |
+| `endian` | `ABCD`/`BADC`/`CDAB`/`DCBA` (또는 byte_order+word_order). 생략하면 `CDAB` (MELSEC, 하위 워드가 D(n)) |
+| `layout` | `melsec`(생략 기본) 또는 `legacy`. `legacy` 는 숫자 생략 기본을 `ABCD` 로, 문자열 생략 기본을 `string_swap: false` 로 바꾼다. 명시한 `endian`/`byte_order`/`word_order`/`string_swap` 이 우선 |
 | `length` | 문자열/raw 바이트 수 |
 | `chars_per_word` | 문자열을 워드에 1자 또는 2자 |
-| `string_swap` / `trim_null` | 문자 스왑 / 널 이후 절단 |
+| `string_swap` / `trim_null` | 문자 스왑 / 널 이후 절단. `string_swap` 생략 시 `melsec` 는 1 (`$MOV`, 앞 문자 = 하위 바이트), `legacy` 는 0 |
 | `bit` / `bit_count` | 워드 안 비트필드 |
 
 앱 ↔ 와이어 경로:

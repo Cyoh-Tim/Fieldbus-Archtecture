@@ -20,7 +20,9 @@ Mock only (`eip_cfg_t.mock=1`, `eip_stack_handle_encap` / `handle_io`).
 No NIC / AF_PACKET for CIP TCP in this plugin.
 
 Actions include `list_services` (Encaps `0x0004`) and `forward_open`
-with `large: true` (CIP `0x5B`). ListInterfaces is not implemented on the DUT.
+with `large: true` (CIP `0x5B`). The DUT answers ListInterfaces
+(`0x0064`) with encapsulation status 0 and item count 0. This plugin
+has no ListInterfaces YAML yet.
 
 Internal ODVA CT-style mapping: `docs/ctt_odva_matrix.md` (not official CT).
 Internal bundle-grade catalog: `docs/ctt_eip_bundle.md` (`EIP-A-*`, not certification).

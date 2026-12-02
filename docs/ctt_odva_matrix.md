@@ -32,7 +32,7 @@ DUT: self-implemented `stacks/ethernetip/` (Adapter Class 1 + UCMM +
 | `identity_get.yaml` | Identity Get_Attribute_Single | mock | vendor_id. `EIP-A-ID-001` |
 | `assembly_fo_io.yaml` | Assembly + Forward Open + Class 1 IO | mock | consume O→T. `EIP-A-CM-001` |
 | `class1_lifetime.yaml` | Forward Open lifetime + Forward Close | mock | FO→IO→Close→re-Open. `EIP-A-CM-002` |
-| `class1_lifetime_dual.yaml` | two Class 1 connections | mock | FO A+B, Close A, B stays. `EIP-A-CM-003` |
+| `class1_lifetime_dual.yaml` | second Exclusive Owner rejected | mock | FO A up, FO B ownership conflict (cip status 1), Close A brings Class 1 down. `EIP-A-CM-003` |
 | `class1_cyclic_metrics.yaml` | Class 1 cyclic metrics | mock | 48 cycles, late/missed/jitter vs RPI. `EIP-A-CYC-002` |
 | `class1_cycle_4ms.yaml` | Class 1 4 ms metrics | mock | `rpi_us: 4000`. `EIP-A-CYC-003` |
 | `sec_integrity_fo.yaml` | 자체 보안 프로파일 HMAC (lab) | mock | unsigned FO 거부, HMAC 수락. CPF item `0x00C1` 은 이 저장소 프로파일. ODVA CIP Security 아님. `EIP-A-SEC-001` |
@@ -49,7 +49,7 @@ DUT: self-implemented `stacks/ethernetip/` (Adapter Class 1 + UCMM +
 
 | 카테고리 | 커버 | 메모 |
 |----------|------|------|
-| Encapsulation ListInterfaces | not yet | ListServices 는 `EIP-A-ENC-003`. ListInterfaces **DUT not implemented** |
+| Encapsulation ListInterfaces | not yet | 스택은 status 0, 아이템 0개 (`eip_encap.c` `EIP_CMD_LISTINTERFACES`). CTT YAML 은 없음. ListServices 는 `EIP-A-ENC-003` |
 | Originator UCMM tag R/W | not yet | Adapter DUT 경로 |
 | 자체 보안 프로파일 TLS-PSK port 2221 | not yet | ODVA CIP Security 아님. 스택은 있으나 CTT mock 미연결 |
 | Ethernet Link / Port objects | not yet | DUT 객체는 있음 |
