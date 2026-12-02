@@ -131,12 +131,19 @@
 ```
 
 - `TCI = 0xC000` → PCP=6, DEI=0, VID=0. VID=0 은 "VLAN 은 안 쓰고 우선순위만 쓴다"는 뜻(priority tag).
-- PROFINET RT 프레임은 보통 **PCP 6** 을 쓴다. 컨트롤러는 Connect 요청의 `IOCRTagHeader`(보통
-  `0xC000`)로 이 값을 알려준다(5.d). Alarm CR 도 `AlarmCRTagHeaderHigh/Low` 로 알려준다(예: `0xC000`/`0xA000`
-  → PCP 6/5). [사양 확인 필요: RT_CLASS_1 에서 태그가 필수인지, 장치가 태그 없이 보내도 되는지]
-- **이 저장소**: 수신 시 VLAN 태그를 벗겨낸다 ([pn_eth.c:62-68](../../stacks/profinet/src/pn_eth.c)).
-  송신은 항상 **태그 없이** 보낸다 ([pn_eth.c:37-49](../../stacks/profinet/src/pn_eth.c)). `IOCRTagHeader` 는
-  파싱하지 않는다. **[차이]**
+  `0xA000` 은 PCP=5 다.
+- RTC1 과 알람 **송신**은 태그 헤더와 무관하게 항상 802.1Q 를 붙인다. RTC1 과 알람 High 는 TCI `0xC000`
+  (PCP 6), 알람 Low 는 `0xA000`(PCP 5). 근거는 p-net `pf_ppm_init_buf` / `pf_alarm.c` 와 Siemens EDDS/ACP
+  를 인용한 [20261007 태그 감사](../reports/audits/20261007-pn-tag-header.md)다. Connect 의 `IOCRTagHeader` /
+  `AlarmCRTagHeaderHigh/Low` 는 그 값을 알리는 필드이지만, 이 송신 TCI 의 입력이 아니다.
+- **이 저장소**: 수신은 VLAN 태그 한 겹을 벗겨낼 뿐이고(`pn_eth_parse`), 태그가 없다고 거절하지 않는다.
+  RTC1 송신은 항상 `PN_VLAN_TCI_RTC1`(`0xC000`) (`pn_rt_send_if_due`), 알람 High/Low 는
+  `PN_VLAN_TCI_ALARM_HIGH` / `PN_VLAN_TCI_ALARM_LOW` (`send_tagged_alarm`). DCP 와 LLDP 는 `pn_eth_build` 로
+  태그 없이 보낸다. Connect 블록 안의 태그 헤더는 `check_connect_tag_headers` 가 본다.
+  IOCR 블록이 32바이트 이상이면 `IOCRTagHeader` 는 PCP 6·VID 0 이어야 하고, 아니면 `DB 81 02 11`.
+  AlarmCR 블록이 18바이트 이상이면 `AlarmCRTagHeaderHigh` 는 PCP 6·VID 0 (`DB 81 04 0B`), 20바이트 이상이면
+  `AlarmCRTagHeaderLow` 는 PCP 5·VID 0 (`DB 81 04 0C`). 필드가 없는 더 짧은 블록은 여기서 거부하지 않는다.
+  송신 TCI 는 이 헤더를 복사하지 않는다.
 
 ### 0.7 PROFINET 은 IP 를 건너뛴다 — EtherType `0x8892`
 
@@ -326,13 +333,13 @@ record (I&M0–4), alarm TX (High/Low), LLDP, minimal SNMP" ([pn_stack.h:12-16](
 | **LLDP** | Link Layer Discovery Protocol (IEEE 802.1AB) | "내 이웃 포트는 누구"를 알리는 주기 방송. 토폴로지 파악용 | [pn_lldp.c](../../stacks/profinet/src/pn_lldp.c) |
 | **CM** | Context Management | Connect/Release/Read/Write/Control 을 처리하는 RPC 계층 | [pn_rpc.c](../../stacks/profinet/src/pn_rpc.c) |
 | **Frame ID** | 프레임 식별자 | `0x8892` 페이로드 첫 2바이트(BE). 프레임 종류와 IOCR 을 식별 | [pn_types.h:11-16](../../stacks/profinet/include/pn_types.h) |
-| **C_SDU** | Cyclic Service Data Unit | RT 프레임 안의 IO 데이터 + IOPS/IOCS 묶음. 최소 40바이트 | — |
-| **APDU Status** | — | RT 프레임 끝 4바이트: CycleCounter(2) + DataStatus(1) + TransferStatus(1) | [pn_rt.c:126-130](../../stacks/profinet/src/pn_rt.c) |
+| **C_SDU** | Cyclic Service Data Unit | RT 프레임 안의 IO 데이터 + IOPS/IOCS 묶음. 태그가 있으면 최소 36바이트, 없으면 40바이트 | `pn_rtc1_pad_min_csdu` |
+| **APDU Status** | — | RT 프레임 끝 4바이트: CycleCounter(2) + DataStatus(1) + TransferStatus(1) | `pn_rt_send_if_due` |
 | **Cycle Counter** | 사이클 카운터 | 송신 시각을 31.25µs 단위로 나타내는 16비트 값 [사양 확인 필요: 증분 규칙] | +1 씩 증가 **[차이]** |
-| **Data Status** | 데이터 상태 바이트 | Primary/Backup, DataValid, ProviderState(Run/Stop), 문제표시 등 비트 | `0x25` 송신 **[차이]** |
+| **Data Status** | 데이터 상태 바이트 | Primary/Backup, DataValid, ProviderState(Run/Stop), 문제표시 등 비트 | `0x35` 송신 |
 | **Transfer Status** | 전송 상태 | RT_CLASS_1 에서는 0 [사양 확인 필요] | `0` |
-| **IOPS** | IO Provider Status | "내가 보낸 이 데이터는 유효하다/아니다" (데이터 뒤 1바이트) | `0x80` 고정 |
-| **IOCS** | IO Consumer Status | "네가 보낸 데이터를 나는 잘 받아 쓰고 있다/아니다" (반대 방향 프레임에 실음) | 송신 안 함 **[차이]** |
+| **IOPS** | IO Provider Status | "내가 보낸 이 데이터는 유효하다/아니다" (데이터 뒤 1바이트) | 서브모듈이 맞으면 `0x80` |
+| **IOCS** | IO Consumer Status | "네가 보낸 데이터를 나는 잘 받아 쓰고 있다/아니다" (반대 방향 프레임에 실음) | 레이아웃이 있으면 `IOCSFrameOffset` 에 실음 |
 | **Send Clock Factor (SCF)** | 송신 클럭 배수 | 기본 주기 = SCF × 31.25µs. SCF=32 → 1ms | `ar.send_clock_factor` |
 | **Reduction Ratio (RR)** | 감속비 | 실제 갱신 주기 = 기본 주기 × RR | `ar.reduction_ratio` |
 | **Watchdog Factor** | 워치독 배수 | 소비자 감시 시간 = 갱신 주기 × WF | DataHold 대체값으로 사용 |
@@ -342,8 +349,8 @@ record (I&M0–4), alarm TX (High/Low), LLDP, minimal SNMP" ([pn_stack.h:12-16](
 | **PrmEnd** | Parameter End | 컨트롤러 → 디바이스: "파라미터 다 썼다" (Control 요청) | `PN_CONTROL_PRM_END` |
 | **ApplicationReady** | 응용 준비 완료 | **디바이스 → 컨트롤러**: "파라미터 적용 끝, 데이터 교환 시작 가능" (디바이스가 거는 RPC 요청) | `queue_app_ready` ([pn_rpc.c:441](../../stacks/profinet/src/pn_rpc.c)) |
 | **I&M0..4** | Identification & Maintenance | 제조사·주문번호·시리얼(I&M0), 태그·위치(I&M1), 설치일(I&M2), 설명(I&M3), 서명(I&M4) | [pn_record.c:25-100](../../stacks/profinet/src/pn_record.c) |
-| **Alarm** | 알람 | 진단 발생/해소, 플러그/풀 등 이벤트 통지. High/Low 우선순위 | 더미 송신만 |
-| **RTA** | Real-Time Acyclic | 알람을 실어 나르는 ACK 기반 L2 프로토콜 | 헤더 흉내만 |
+| **Alarm** | 알람 | 진단 발생/해소, 플러그/풀 등 이벤트 통지. High/Low 우선순위 | Diagnosis DATA + ACK/ERR (5.f) |
+| **RTA** | Real-Time Acyclic | 알람을 실어 나르는 ACK 기반 L2 프로토콜 | DATA/ACK/ERR, 재전송 (`pn_alarm_poll`) |
 | **Session Key** | 세션 키 | AR 마다 증가하는 16비트 값. Connect 에서 받아 Control 에 되돌림 | `ar.session_key` |
 | **CMInitiator** | CM 개시자 | Connect 를 보낸 쪽(=컨트롤러). ObjectUUID·MAC·ActivityTimeoutFactor 를 알림 | `initiator_mac/uuid` |
 | **CMI Activity Timeout** | — | Connect 후 컨트롤러가 조용하면 AR 을 버리는 시간. 사양은 `CMInitiatorActivityTimeoutFactor × 100ms` [사양 확인 필요] | **2초 고정** ([pn_internal.h:48](../../stacks/profinet/include/pn_internal.h)) |
@@ -372,7 +379,7 @@ record (I&M0–4), alarm TX (High/Low), LLDP, minimal SNMP" ([pn_stack.h:12-16](
    | Ethernet  EtherType 0x0800 | 0x8892 |  <=====>   | 0x0800 (OS 커널)  | 0x8892/0x88CC      |
    |                            | 0x88CC |            |                   | AF_PACKET (pn_eth) |
    +-------------------------------------+            +----------------------------------------+
-   (*) 알람 더미 송신 함수 pn_alarm_send_dummy 가 pn_sec.c 안에 있다 (pn_sec.c:30)
+   (*) 알람 RTA(DATA/ACK/ERR)는 pn_sec.c. pn_alarm_send_dummy 도 이 파일에 있다
 ```
 
 - **왼쪽 기둥(UDP/RPC)**: 연결 수립, 파라미터, 제어. 느려도 되고 신뢰성(재시도)이 중요.
@@ -555,8 +562,9 @@ RT 프레임 한 개는 한 IOCR 의 **C_SDU** 를 싣는다. C_SDU 는 여러 �
 - 각 **데이터 오브젝트**(서브모듈의 이 방향 데이터) 뒤에 **IOPS 1바이트**가 붙는다 (Provider 가 보증).
 - 반대 방향 데이터에 대한 **IOCS 1바이트**들도 이 프레임에 실린다 (Consumer 가 보증).
 - 각 위치는 Connect 요청의 `IODataObjectFrameOffset` / `IOCSFrameOffset` 이 정한다.
-- C_SDU 길이 = IOCRBlockReq 의 `DataLength`. RT_CLASS_1 은 **최소 40바이트**, 최대 1440바이트
-  [검증: scapy `pnio.py` 의 min(1440, …) 와 기본값 40].
+- C_SDU 길이 = IOCRBlockReq 의 `DataLength`. 태그 없는 RT_CLASS_1 은 **최소 40바이트**, 802.1Q 태그가
+  있으면 **최소 36바이트**(이더넷 18 + FrameID 2 + C_SDU + APDU 4 = 60, FCS 제외). 최대 1440바이트
+  [검증: scapy `pnio.py` 의 min(1440, …) 와 기본값 40. 태그 최소는 `pn_rtc1_pad_min_csdu`].
 - 남는 자리는 0 으로 패딩한다.
 
 예: 서브모듈 하나(slot1/subslot1), 입력 32바이트 + 출력 8바이트 (이 문서 5.d 의 Connect 예제와 동일):
@@ -578,17 +586,19 @@ RT 프레임 한 개는 한 IOCR 의 **C_SDU** 를 싣는다. C_SDU 는 여러 �
 IOPS/IOCS 값 (1바이트): **`0x80` = GOOD**, `0x00` = BAD. 세부 비트(DataState bit7, Instance bit5-6, Extension
 bit0)는 [사양 확인 필요]. 실무에서는 `0x80`/`0x00` 두 값을 쓴다.
 
-**이 저장소의 레이아웃 [차이, 검증: 하네스]**:
+**이 저장소의 레이아웃 [검증: 하네스]**:
 
-- 송신(입력): `[FrameID][입력 data_len][IOPS=0x80][CycleCounter][DataStatus][TransferStatus]`
-  ([pn_rt.c:119-130](../../stacks/profinet/src/pn_rt.c)). 컨트롤러 출력에 대한 **IOCS 가 없고**, C_SDU 를
-  **40바이트로 패딩하지 않으며**, `IODataObjectFrameOffset` 을 무시한다. 입력 32B 이면 C_SDU=33B,
-  이더넷 프레임 53바이트다(5.e).
+- 송신은 항상 802.1Q (TCI `0xC000`) 다. Connect 에 IO 오브젝트 목록이 있으면 (`have_in_layout`) C_SDU 길이 =
+  `DataLength` 이고, `pack_input_csdu` 가 데이터·IOPS·IOCS 를 요청 오프셋에 넣는다. 목록이 없으면
+  `[data][IOPS=0x80]` 만 보내고 IOCS 는 없다. 태그된 RTC1 의 C_SDU 가 36 미만이면 APDU Status 앞에 0 을
+  채워 36 으로 맞춘다 (`pn_rtc1_pad_min_csdu`). 태그 없는 40바이트 규칙은 이 경로에서 쓰지 않는다.
+  DataStatus 는 `0x35`, TransferStatus 는 0 (`pn_rt_send_if_due`).
+- 오라클 `connect_pdu()` (DataLength 40, 입력 32바이트는 오프셋 3) 의 첫 입력 프레임은 64바이트다(5.e.4).
 - 수신(출력): `payload + 2` 부터 `min(out_data_len, cfg.output_len)` 바이트를 그대로 출력 이미지로 복사한다
   ([pn_rt.c:79-88](../../stacks/profinet/src/pn_rt.c)). 서브모듈이 하나이고 출력이 오프셋 0 이면 우연히
   맞는다. IOPS/DataStatus 는 보지 않는다.
-- `out_data_len`/`in_data_len` 을 `DataLength - 1` 로 계산한다 ([pn_rpc.c:271, 274](../../stacks/profinet/src/pn_rpc.c)).
-  표준 컨트롤러는 DataLength ≥ 40 을 보내므로 결과는 39 이고, 이후 `cfg.*_len` 으로 잘려 쓰인다.
+- IO 오브젝트 목록이 없을 때만 `in_data_len`/`out_data_len` 을 `DataLength - 1` 로 잡는다
+  (`parse_ar_iocr` 의 legacy 길이). 목록이 있으면 C_SDU 길이는 `DataLength` 그대로다.
 
 ### 4.5 GSDML — 장치 설명서 XML
 
@@ -601,32 +611,31 @@ Connect 요청 내용을 만든다. 즉 **GSDML 과 스택 구현이 어긋나�
 
 | 줄 | 요소 | 의미 |
 |----|------|------|
-| 7 | `<ISO15745Profile xmlns=".../GSDML/2003/11/DeviceProfile">` | GSDML 은 ISO 15745 장치 프로파일 틀을 따른다 |
-| 8-19 | `ProfileHeader` | 형식 정보 (고정 문구) |
-| 21 | `DeviceIdentity VendorID="0xABCD" DeviceID="0x0001"` | **DCP DeviceID 블록과 반드시 같아야** 한다. VendorID 는 PI 가 발급 — `0xABCD` 는 자리표시자 |
-| 26 | `Family MainFamily="I/O"` | 카탈로그 분류 |
-| 30-33 | `DeviceAccessPointItem ID="DAP1" PhysicalSlots="0..1" ModuleIdentNumber="0x00000001" MinDeviceInterval="32" DNS_CompatibleName="fb-arch-pn" FixedInSlots="0" ...` | DAP. 슬롯 0..1 사용. **`MinDeviceInterval=32` → 32×31.25µs = 1ms 까지 허용**한다는 뜻. `DNS_CompatibleName` 은 기본 NameOfStation 후보 |
-| 34-41 | `ModuleInfo` | 이름·주문번호(`FB-ARCH-PN-DEV`)·HW/SW 버전 — I&M0 와 일치시키는 게 좋다 |
-| 42-44 | `SubslotList` | subslot 1 에 텍스트 부여 |
-| 45-49 | `SystemDefinedSubmoduleList` → `SubmoduleItem ... SubslotNumber="32768"` | 32768 = `0x8000` 인터페이스 서브모듈 |
-| 53-74 | `ModuleItem ID="MOD_IO" ModuleIdentNumber="0x00000010"` → `VirtualSubmoduleItem SubmoduleIdentNumber="0x00000011" FixedInSubslots="1"` | IO 모듈. `IOData` 에 Input 32B / Output 8B (`OctetString`) |
-| 69-71 | `RecordDataList` → `ParameterRecordDataItem Index="1" Length="0"` | 파라미터 레코드 index 1. 컨트롤러가 PrmEnd 전에 Write 한다 |
-| 76-87 | `ExternalTextList` | TextId → 사람 읽는 문자열 |
+| 11 | `<ISO15745Profile xmlns=".../GSDML/2003/11/DeviceProfile">` | GSDML 은 ISO 15745 장치 프로파일 틀을 따른다 |
+| 12-23 | `ProfileHeader` | 형식 정보 (고정 문구) |
+| 25 | `DeviceIdentity VendorID="0xABCD" DeviceID="0x0001"` | **DCP DeviceID 블록과 반드시 같아야** 한다. VendorID 는 PI 가 발급 — `0xABCD` 는 자리표시자 |
+| 30 | `Family MainFamily="I/O"` | 카탈로그 분류 |
+| 35 | `DeviceAccessPointItem ... MinDeviceInterval="256" DNS_CompatibleName="fb-arch-pn"` | DAP. **`MinDeviceInterval=256` → 256×31.25µs = 8ms**. `DNS_CompatibleName` 은 기본 NameOfStation 후보 |
+| 45-47 | `ModuleInfo` | 이름·주문번호(`FB-ARCH-PN-DEV`)·HW/SW 버전 — I&M0 와 일치시키는 게 좋다 |
+| 49 | `CertificationInfo ConformanceClass="B"` | CC-B 로 적혀 있다. GSDML Checker 통과 여부는 이 문서가 확인하지 않았다 |
+| 50-52 | `SubslotList` | subslot 1 텍스트 |
+| 53 | `IOConfigData MaxInputLength="32" MaxOutputLength="8"` | IO 길이 |
+| 54-56 | `UseableModules` → `ModuleItemRef ... AllowedInSlots="1"` | `MOD_IO` 를 슬롯 1 에 꽂을 수 있다고 적음 |
+| 57-67 | `VirtualSubmoduleItem ID="DAP_VSM" SubmoduleIdentNumber="0x00000001" FixedInSubslots="1"` | DAP subslot 1 |
+| 68-83 | `InterfaceSubmoduleItem SubslotNumber="32768" SubmoduleIdentNumber="0x00000002" SupportedRT_Classes="RT_CLASS_1"` | 32768 = `0x8000`. `TimingProperties SendClock="32" ReductionRatio="8 16 32 64 128 256 512"` |
+| 84-90 | `PortSubmoduleItem SubslotNumber="32769" SubmoduleIdentNumber="0x00000003" MAUTypes="16"` | 32769 = `0x8001` 포트 |
+| 101-114 | `VirtualSubmoduleItem` `0x00000011`, Input 32B / Output 8B, `ParameterRecordDataItem Index="1" Length="0"` | IO 모듈과 파라미터 레코드 |
 
-파일 머리 주석 스스로 "Minimal GSDML … Import is a starting point for engineering; expect to extend before a
-real PLC project." 라고 한다 (줄 2-6). 실제 툴 import 전에 보강이 필요해 보이는 곳 **[사양 확인 필요 —
-GSDML Specification V2.35 및 PI GSDML Checker 로 검증할 것]**:
+파일에 들어 있는 타이밍은 기본 `cycle_us` 8ms 와 같다 (머리 주석, `MinDeviceInterval` 256, SendClock 32 ×
+ReductionRatio 8). 입력 IOCR 의 주기(SCF×RR×31.25µs)가 `cfg.cycle_us` 보다 짧거나, RR 이 RT Class 1 범위
+밖이면 Connect 를 `PN_PNIO_ERR_IOCR_RR` = `DB 81 02 0B` 로 거절한다 (`check_input_iocr_min`). LE drep 바이트는
+`0B 02 81 DB` 다. SCF 가 1, 2, 4, …, 128 이 아니면 `DB 81 02 0A`. 출력 CR 의 클럭은 이 검사 대상이 아니다.
+오라클 파이프(`cycle_us` 8000)에 SCF 32 · RR 1(1ms)을 넣으면 응답 NDR 이 `0b 02 81 db` 이고 블록은 없다(9.4).
 
-- 인터페이스/포트는 보통 `InterfaceSubmoduleItem`(0x8000)과 `PortSubmoduleItem`(0x8001) 로 기술하고, 그 안에
-  `ApplicationRelations`/`TimingProperties`(SendClock, ReductionRatio) 등을 둔다. 이 파일은 일반
-  `SubmoduleItem` 하나뿐이고 포트가 없다.
-- DAP 에 `UseableModules`(어느 슬롯에 어느 모듈을 꽂을 수 있나)가 없어 툴이 `MOD_IO` 를 slot 1 에 놓지
-  못할 수 있다.
-- `CertificationInfo`(ConformanceClass="B" 등), `IOConfigData`, DAP 의 subslot 1 서브모듈 정의가 없다.
-- 파일명 관례는 `GSDML-V<ver>-<Vendor>-<Device>-<YYYYMMDD>.xml` (날짜 포함).
-- `Length="0"` 파라미터 레코드는 툴이 거부할 수 있다.
-- **타이밍**: `MinDeviceInterval=32`(1ms)는 이 스택이 실제로 보내는 주기(`cycle_us`, 기본 8ms)와 맞지 않는다.
-  툴이 1ms 를 고르면 디바이스는 8ms 마다 보내고 컨트롤러 워치독이 끊는다(13장). 8ms 에 맞추려면 256 이 맞다.
+아직 도구로 확인하지 않은 점 **[사양 확인 필요 — GSDML Specification V2.35 및 PI GSDML Checker]**:
+
+- 파일명에 날짜가 없다. 관례는 `GSDML-V<ver>-<Vendor>-<Device>-<YYYYMMDD>.xml`.
+- `ParameterRecordDataItem Length="0"` 을 툴이 받아들이는지는 확인하지 않았다.
 
 ### 4.6 이 저장소의 실제 모델 요약
 
@@ -929,8 +938,27 @@ Name/IP/Signal 만 처리, [pn_dcp.c:251-290](../../stacks/profinet/src/pn_dcp.c
  요청 (Name 만 요청):  fe fd 03 00 00 00 00 45 00 00 00 02 02 02
 ```
 
-Get.req 의 블록은 "Option, Suboption" 2바이트 쌍의 목록이다. 사양상 응답은 **요청한 것만** 담는다.
-**[차이, 검증: 하네스]** 이 저장소는 무엇을 요청하든 Identify 블록 전체를 돌려준다 ([pn_dcp.c:520-526](../../stacks/profinet/src/pn_dcp.c)).
+Get.req 의 블록은 "Option, Suboption" 2바이트 쌍의 목록이다. 응답은 **쌍마다 블록 하나**다
+(`append_get_selector`). `0xFF/0xFF`(All)만 읽을 수 있는 블록을 모두 펼친다. 지원하지 않는 쌍은
+ServiceType 을 Success(1)로 둔 채 Control `0x05` / Response `0x04` / BlockError 의 NegRes 다
+(`wr_set_response`). BlockError `0x01` 은 option 미지원, `0x02` 는 suboption 미지원. 홀수 길이 블록 뒤에는
+패드 `00` 이 붙고, 그 바이트도 DCPDataLength 에 들어간다.
+
+오라클 파이프(스테이션 `oracle-dut`)가 NameOfStation 만 요청했을 때의 응답 **[검증: 하네스]**:
+
+```
+ 0000  00 11 22 33 44 55 02 fb 00 00 00 01 88 92 fe fd
+ 0010  03 01 00 00 61 01 00 00 00 10 02 02 00 0c 00 00   ServiceType 1, 블록 02 02 하나
+ 0020  6f 72 61 63 6c 65 2d 64 75 74                     BlockInfo 0000, "oracle-dut"
+```
+
+옵션 `0x04` / 서브옵션 `0x01` (미지원) **[검증: 하네스]**:
+
+```
+ 0000  00 11 22 33 44 55 02 fb 00 00 00 01 88 92 fe fd
+ 0010  03 01 00 00 60 11 00 00 00 08 05 04 00 03 04 01   NegRes 05 04, BlockError 01
+ 0020  01 00
+```
 
 #### 5.b.8 Set 실패 응답과 NameOfStation 규칙
 
@@ -964,37 +992,46 @@ LLDP 는 "나는 누구고 이 포트는 무엇"을 이웃에게 5초마다 알�
 
 TLV 형식: `헤더 2바이트 = Type(상위 7비트) << 9 | Length(하위 9비트)`, 이어서 Length 바이트 값.
 
-이 저장소가 보내는 LLDPDU (이름 `line-b01`) **[검증: 하네스]**:
+이 저장소가 기동 직후 보내는 LLDPDU (오라클 파이프 기본 이름 `oracle-dut`, 103바이트, 태그 없음)
+**[검증: 하네스]**:
 
 ```
- 0000  01 80 c2 00 00 0e 02 fb 00 00 00 01 88 cc 02 09
- 0010  07 6c 69 6e 65 2d 62 30 31 04 07 03 02 fb 00 00
- 0020  00 01 06 02 00 14 0a 08 6c 69 6e 65 2d 62 30 31
- 0030  fe 0a 00 0c cf 05 02 fb 00 00 00 01 00 00
+ 0000  01 80 c2 00 00 0e 02 fb 00 00 00 01 88 cc 02 0b
+ 0010  07 6f 72 61 63 6c 65 2d 64 75 74 04 09 07 70 6f
+ 0020  72 74 2d 30 30 31 06 02 00 14 0a 0a 6f 72 61 63
+ 0030  6c 65 2d 64 75 74 10 0c 05 01 c0 a8 00 32 02 00
+ 0040  00 00 01 00 fe 08 00 0e cf 02 00 00 00 00 fe 0a
+ 0050  00 0e cf 05 02 fb 00 00 00 01 fe 09 00 12 0f 01
+ 0060  03 04 00 00 10 00 00
 ```
 
 | 바이트 | TLV | 값 |
 |--------|-----|----|
-| `02 09` `07` "line-b01" | Type 1 Chassis ID, len 9 | subtype 7 (locally assigned) = NameOfStation |
-| `04 07` `03` MAC | Type 2 Port ID, len 7 | subtype 3 (MAC address) |
+| `02 0b` `07` "oracle-dut" | Type 1 Chassis ID | subtype 7 = NameOfStation |
+| `04 09` `07` "port-001" | Type 2 Port ID | subtype 7, 로컬 이름 `port-001` |
 | `06 02 00 14` | Type 3 TTL | 20초 |
-| `0a 08` "line-b01" | Type 5 System Name | |
-| `fe 0a 00 0c cf 05` MAC | Type 127 조직 정의, len 10 | OUI `00-0C-CF`, subtype 5 (chassis MAC 의도) |
+| `0a 0a` "oracle-dut" | Type 5 System Name | |
+| `10 0c` `05 01 c0 a8 00 32 …` | Type 8 Management Address | IPv4 `192.168.0.50`, ifIndex 1 |
+| `fe 08 00 0e cf 02 00 00 00 00` | Type 127, PNO OUI `00-0E-CF` | subtype 2 Port Status. RT class 2·3 = 0 |
+| `fe 0a 00 0e cf 05` MAC | 같은 OUI | subtype 5 Chassis MAC `02:fb:00:00:00:01` |
+| `fe 09 00 12 0f 01 03 04 00 00 10` | IEEE 802.3 OUI `00-12-0F` | subtype 1 MAC/PHY. autoneg `0x03`, 광고 `0x0400`, MAU 16 |
 | `00 00` | Type 0 End of LLDPDU | |
 
-코드: [pn_lldp.c:22-63](../../stacks/profinet/src/pn_lldp.c). 송신 주기 5초 ([pn_stack.c:261-265](../../stacks/profinet/src/pn_stack.c)).
+코드: `pn_lldp_send`. 목적지 `01:80:C2:00:00:0E`, EtherType `0x88CC`. 송신 주기 5초 (`pn_stack_poll`).
+스테이션 이름이 바뀌면 Chassis ID 와 System Name 길이만 달라진다.
 
-PROFINET 이 기대하는 LLDP 요소와 비교 ([사양 확인 필요 — IEC 61158-6-10 LLDP 절]):
+p-net `pf_lldp.c` / `pf_lldp_build` 를 인용한 [20261025 감사](../reports/audits/20261025-pn-alarm-followups.md)가
+아래 송신 필드를 대조했다. IEC 61158-6-10 원문은 이 문서가 다시 열지 않았다.
 
-| 요소 | 사양 기대 | 이 저장소 |
+| 요소 | 대조 기준 | 이 저장소 |
 |------|-----------|-----------|
 | Chassis ID | NameOfStation (subtype 7) | 동일 |
-| Port ID | subtype 7, `port-001` (구버전은 `port-001.<station>`) | **subtype 3 MAC [차이]** |
+| Port ID | subtype 7, `port-001` | 동일 (`k_port_id`) |
 | TTL / 주기 | 20초 / 5초 | 동일 |
-| PNO 조직 TLV | OUI **`00-0E-CF`**: subtype 1 PNIO Delay, 2 Port Status, 5 Chassis MAC, 6 PTCP status 등 | **OUI 가 `00-0C-CF` 로 오타 [차이]** ([pn_lldp.c:46-50](../../stacks/profinet/src/pn_lldp.c)) |
-| IEEE 802.3 조직 TLV | OUI `00-12-0F` subtype 1 MAC/PHY Config/Status | **없음 [차이]** |
-| Management Address TLV (8) | IP 주소 | **없음** |
-| LLDP 수신 / 이웃 테이블 | CC-B 토폴로지·SNMP LLDP-MIB 에 필요 | **수신 무시** ([pn_stack.c:176-178](../../stacks/profinet/src/pn_stack.c)) |
+| PNO 조직 TLV | OUI `00-0E-CF`, subtype 2 Port Status, subtype 5 Chassis MAC | 송신함 (`k_pno_oui`) |
+| IEEE 802.3 조직 TLV | OUI `00-12-0F` subtype 1 MAC/PHY | 송신함 (`k_ieee8023_oui`) |
+| Management Address TLV (8) | IPv4 | 송신함 |
+| LLDP 수신 / 이웃 테이블 | CC-B 토폴로지·SNMP LLDP-MIB 에 필요 | **수신은 무시** (`pn_stack_handle_eth` 가 EtherType `0x88CC` 에서 0 을 반환) |
 
 ### 5.d DCE/RPC over UDP 34964
 
@@ -1178,32 +1215,39 @@ ARUUID, SessionKey, InitiatorMAC, (본문 42바이트 이상이면) InitiatorObj
 FrameID, 그리고 **Output CR 에서만** SCF/RR/WatchdogFactor/DataHoldFactor. 하네스 결과:
 `in_fid=8001 out_fid=8002 in_len=39 out_len=39 scf=32 rr=32 dh=3`.
 
-#### 5.d.5 Connect 응답 — 이 저장소 (172바이트) **[검증: 하네스 + scapy]**
+#### 5.d.5 Connect 응답 — 이 저장소 (210바이트) **[검증: 하네스]**
+
+오라클 `connect_pdu()` (SCF 32, RR 16, DataLength 40, 출력 FrameID `0x8000`, 알람 참조 1) 에 대한 성공 응답.
+RPC 헤더는 요청을 복사한 뒤 ptype=2, last-fragment 비트를 켠 것이다 (`wrap_rpc_resp`). Activity UUID 가 0 인
+것은 그 요청이 그렇다.
 
 ```
- 0000  04 02 20 00 10 00 00 00 00 00 a0 de 97 6c d1 11   RPC 헤더 (ptype=2 response)
+ 0000  04 02 22 00 10 00 00 00 00 00 a0 de 97 6c d1 11
  0010  82 71 00 01 00 01 ab cd 01 00 a0 de 97 6c d1 11
- 0020  82 71 00 a0 24 42 df 7d 10 11 12 13 14 15 16 17
- 0030  18 19 1a 1b 1c 1d 1e 1f 00 00 00 00 01 00 00 00
- 0040  00 00 00 00 00 00 ff ff ff ff 5c 00 00 00 00 00
- 0050  48 00 00 00 48 00 00 00 48 00 00 00 00 00 00 00   NDR: "PNIOStatus" 자리 = 0x48 (!)
- 0060  48 00 00 00 81 01 00 1e 01 00 00 01 a0 a1 a2 a3   ARBlockRes
+ 0020  82 71 00 a0 24 42 df 7d 00 00 00 00 00 00 00 00
+ 0030  00 00 00 00 00 00 00 01 00 00 00 00 01 00 00 00
+ 0040  01 00 00 00 00 00 ff ff ff ff 82 00 00 00 00 00
+ 0050  00 00 00 00 6e 00 00 00 6e 00 00 00 00 00 00 00   PNIOStatus 0, ArgsLength 0x6e
+ 0060  6e 00 00 00 81 01 00 1e 01 00 00 01 a0 a1 a2 a3   ARBlockRes, 끝의 88 92 = UDP RT 포트
  0070  a4 a5 a6 a7 a8 a9 aa ab ac ad ae af 00 01 02 fb
- 0080  00 00 00 01 88 94 81 02 00 08 01 00 00 01 00 01   ... ResponderUDPRTPort=0x8894 | IOCRBlockRes(in)
- 0090  80 01 81 02 00 08 01 00 00 02 00 02 80 02 81 03   IOCRBlockRes(out) | AlarmCRBlockRes
- 00a0  00 0a 01 00 00 01 00 01 00 c8 00 a0
+ 0080  00 00 00 01 88 92 81 02 00 08 01 00 00 01 00 01   IOCRBlockRes 입력 ref 1, FrameID 8001
+ 0090  80 01 81 02 00 08 01 00 00 02 00 02 80 00 81 03   출력 ref 2, FrameID 8000 | AlarmCRBlockRes
+ 00a0  00 08 01 00 00 01 00 01 00 c8 81 04 00 24 01 00   알람 본문 6B | ModuleDiffBlock
+ 00b0  00 01 00 00 00 00 00 01 00 00 00 00 00 01 00 02
+ 00c0  00 02 00 01 00 00 00 00 98 00 80 01 00 00 00 00
+ 00d0  98 00
 ```
 
 | 블록 | 사양 형태 | 이 저장소 | 판정 |
 |------|-----------|-----------|------|
-| NDR 첫 4바이트 | PNIOStatus `00 00 00 00` | `48 00 00 00` | **[차이]** 컨트롤러는 오류로 해석 |
-| ARBlockRes `0x8101` | ARType, ARUUID, SessionKey, CMResponderMacAdd, **CMResponderUDPRTPort=`0x8892`** | 포트에 `0x8894`(34964) | **[차이]** ([pn_rpc.c:353](../../stacks/profinet/src/pn_rpc.c)); scapy 기본값도 `0x8892` |
-| IOCRBlockRes `0x8102` ×2 | IOCRType, IOCRReference(요청 값), FrameID | Reference 를 1/2 로 고정 | 요청이 1/2 면 우연히 일치 |
-| AlarmCRBlockRes `0x8103` | AlarmCRType, **LocalAlarmReference(디바이스 것)**, MaxAlarmDataLength — 본문 6바이트 | 본문 8바이트(`00 01 00 01 00 c8 00 a0`) | **[차이]** 여분 2바이트; scapy 가 `Raw b'\x00\xa0'` 로 남김 |
-| ModuleDiffBlock `0x8104` | 구성 차이가 있으면 | 없음 | 비교 자체를 안 함 |
-| ARRPCBlockRes 등 | 요청에 따라 | 없음 | |
+| NDR | PNIOStatus, ArgsLength, MaxCount, Offset, ActualCount | 성공이면 PNIOStatus 0, 길이는 뒤 블록 바이트 수 (`ndr_res`) | 이 덤프는 0 |
+| ARBlockRes `0x8101` | CMResponderUDPRTPort = `0x8892` (RT_CLASS_1) | `pn_wr_be16(..., PN_ETHTYPE_PN)` = `0x8892` | 일치 |
+| IOCRBlockRes `0x8102` ×2 | IOCRReference 와 FrameID 는 요청 값 | 요청에 있으면 그 값을 되돌린다. 없으면 FrameID 기본 0x8001/0x8002 | 이 요청은 1/`0x8001`, 2/`0x8000` |
+| AlarmCRBlockRes `0x8103` | 본문 6바이트: Type, LocalAlarmReference, MaxAlarmDataLength. BlockLength 8 = 버전 2 + 본문 6 | `00 01 00 01 00 c8`. 태그 헤더는 응답에 없다 | 일치 |
+| ModuleDiffBlock `0x8104` | 기대 서브모듈과 꽂힌 것이 다를 때 | `build_module_diff_body` 가 0 보다 길면 `build_connect_res_blocks` 가 붙인다. 이 하네스 Connect 는 40바이트 블록이 나왔다 | 차이가 없으면 생략 |
+| ARServerBlock | 고급 시동을 요청했을 때 | `startup_advanced` 일 때만 | 이 요청에는 없음 |
 
-코드: `build_connect_res_blocks` ([pn_rpc.c:344-382](../../stacks/profinet/src/pn_rpc.c)).
+코드: `build_connect_res_blocks`.
 
 #### 5.d.6 Record Write — IODWriteReqHeader 는 64바이트 고정
 
@@ -1255,18 +1299,26 @@ Write 응답 사양 형태(`IODWriteResHeader` `0x8008`, 64B) [검증: scapy 생
  | 01 01 (I&M version 1.1) | 00 1e (I&M1..4 지원)
 ```
 
-이 저장소 응답 스텁 (I&M0 읽기) **[검증: 하네스]**:
+이 저장소의 I&M0 Read 응답 (오라클 파이프, index `0xAFF0`, 224바이트) **[검증: 하네스]**.
+NDR PNIOStatus 는 0, ArgsLength 는 `0x7c`. `80 09` 는 IODReadResHeader, `00 20` 은 I&M0 BlockHeader 다.
+OrderID 20바이트는 `FB-ARCH-PN-DEV` 와 공백 여섯 개(`20 20 20 20 20 20`)이고, 그 다음이 시리얼
+`SN00000000000001` 이다.
 
 ```
- 0050  36 00 00 00 36 00 00 00 36 00 00 00 00 00 00 00   NDR (PNIOStatus 자리 = 54)
- 0060  36 00 00 00 ab cd 46 42 2d 41 52 43 48 2d 50 4e   I&M0 54바이트 raw (BlockHeader 없음,
- 0070  2d 44 45 56 20 20 20 20 20 00 53 4e 30 30 30 30    IODReadResHeader 없음)
- 0080  30 30 30 30 30 30 30 30 30 31 00 01 56 01 00 00
- 0090  00 00 f6 00 00 01 01 01 00 1e
+ 0050  00 00 00 00 7c 00 00 00 7c 00 00 00 00 00 00 00
+ 0060  7c 00 00 00 80 09 00 3c 01 00 00 02 a0 a1 a2 a3   IODReadResHeader 0x8009
+ 0070  a4 a5 a6 a7 a8 a9 aa ab ac ad ae af 00 00 00 00
+ 0080  00 00 00 01 00 00 af f0 00 00 00 3c 00 00 00 00
+ 0090  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+ 00a0  00 00 00 00 00 20 00 38 01 00 ab cd 46 42 2d 41   I&M0 0x0020
+ 00b0  52 43 48 2d 50 4e 2d 44 45 56 20 20 20 20 20 20   OrderID 20B, 끝 6바이트 0x20
+ 00c0  53 4e 30 30 30 30 30 30 30 30 30 30 30 30 30 31   SerialNumber
+ 00d0  00 01 56 01 00 00 00 00 f6 00 00 01 01 01 00 1e
 ```
 
-**[차이]** IODReadResHeader 와 I&M0 BlockHeader 가 없고, OrderID 20바이트의 마지막이 공백 대신 `00`
-(C 문자열 NUL; [pn_record.c:38](../../stacks/profinet/src/pn_record.c)). 필드 **순서와 길이**는 사양과 같다.
+OrderID 는 VisibleString 20옥텟이고 전부 공백으로 맞춘다 (`pn_record_read`, 리터럴
+`"FB-ARCH-PN-DEV      "`, `_Static_assert` 로 20). NUL 을 복사하지 않는다. 필드 순서와 길이는 위의
+사양 형태와 같다. 근거: [20261004 I&M0 감사](../reports/audits/20261004-pn-im0.md) (Wireshark, p-net `pf_put_str`).
 
 #### 5.d.8 Control — PrmEnd (컨트롤러→디바이스) 와 ApplicationReady (디바이스→컨트롤러)
 
@@ -1349,7 +1401,7 @@ data-hold/CMI 타임아웃으로만 정리된다. 응답은 4바이트 0 이다(
 
 ```
  +--------+--------+[VLAN 0x8100 TCI]+--------+-----------+----------------------------+---------+----------+----------+
- | Dst 6  | Src 6  |   (보통 PCP 6)   | 0x8892 | FrameID 2 | C_SDU (DataLength, ≥40)    | CycleCnt| DataStat | TransStat|
+ | Dst 6  | Src 6  | RTC1 송신은 PCP 6| 0x8892 | FrameID 2 | C_SDU (DataLength, 태그 ≥36)| CycleCnt| DataStat | TransStat|
  |        |        |                  |        |  0x8xxx   | 데이터+IOPS+IOCS+패딩       |   2     |    1     |    1     |
  +--------+--------+------------------+--------+-----------+----------------------------+---------+----------+----------+
                                                                                         |<---- APDU Status 4B ------->|
@@ -1373,11 +1425,8 @@ data-hold/CMI 타임아웃으로만 정리된다. 응답은 4바이트 0 이다(
 
 정상 운전값은 **`0x35`** = Primary | DataValid | Run | NoProblem.
 
-**[차이, 검증: 하네스 + scapy]** 이 저장소는 `PN_DATASTATUS_RUN` 을 `0x20` 으로 정의해
-([pn_types.h:76-78](../../stacks/profinet/include/pn_types.h)) `0x01|0x04|0x20 = 0x25` 를 보낸다
-([pn_rt.c:128-129](../../stacks/profinet/src/pn_rt.c)). scapy 해석: `primary+validData+no_problem` — **Run 비트가 없다**,
-즉 "Provider **Stop**". 컨트롤러는 입력을 "정지 상태 제공자"로 볼 수 있다. 수정은 `0x10` 비트 추가(=`0x35`)지만,
-이 문서는 기록만 한다.
+이 저장소는 `PN_DATASTATUS_RUN` = `0x10` 을 포함해 `0x01|0x04|0x10|0x20` = **`0x35`** 를 보낸다
+(`pn_rt_send_if_due`). 아래 하네스 프레임의 DataStatus 바이트가 `35` 다.
 
 TransferStatus: RT_CLASS_1 에서는 `0x00` [사양 확인 필요].
 
@@ -1390,16 +1439,21 @@ TransferStatus: RT_CLASS_1 에서는 `0x00` [사양 확인 필요].
 
 #### 5.e.4 예제
 
-이 저장소의 입력 프레임 (입력 이미지 = `00 01 … 1f`) **[검증: 하네스 + scapy]**:
+이 저장소의 첫 입력 프레임 (오라클 `connect_pdu()`, 입력 이미지 `00 01 … 1f`, 64바이트)
+**[검증: 하네스]**:
 
 ```
- 0000  00 11 22 33 44 55 02 fb 00 00 00 01 88 92 80 01
- 0010  00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f     입력 32B
- 0020  10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f
- 0030  80 00 00 25 00                                      IOPS=80 | CycleCounter=0000 | DataStatus=25 | Transfer=00
+ 0000  00 11 22 33 44 55 02 fb 00 00 00 01 81 00 c0 00     VLAN TCI 0xC000
+ 0010  88 92 80 01 00 80 00 00 01 02 03 04 05 06 07 08     FrameID 0x8001, C_SDU 시작
+ 0020  09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18
+ 0030  19 1a 1b 1c 1d 1e 1f 80 80 00 00 00 00 00 35 00     IOPS 80, IOCS 80, Cycle 0000, DataStatus 35
 ```
 
-총 53바이트: C_SDU 33B(<40), IOCS 없음, 패딩 없음, 태그 없음.
+FCS 를 빼면 64바이트다. VLAN 4 + EtherType 2 + FrameID 2 + C_SDU 40 + APDU 4. C_SDU 40 은 이 Connect 의
+DataLength 라 36 으로 더 패딩하지 않는다. 오프셋 3 부터 32바이트가 입력 `00…1f`, 오프셋 35 의 IOPS 와
+오프셋 36 의 IOCS 가 `0x80`, 오프셋 37–39 는 0 이다. 오프셋 0 과 2 의 IOPS 가 `0x00` 인 것은 이 요청이
+나열한 DAP subslot 1 · 포트와, 스택이 꽂혀 있다고 보는 서브모듈(`k_plugs`: 인터페이스 `0x8000` 과 IO
+슬롯 1)이 같지 않아서다. 더 짧은 C_SDU 는 `pn_rtc1_pad_min_csdu` 가 APDU 앞에 0 을 넣어 36 으로 맞춘다.
 
 사양 형태의 출력 프레임 (컨트롤러→디바이스, 5.4 레이아웃) — 이 저장소가 정상 소비함 **[검증: 하네스]**:
 
@@ -1422,21 +1476,22 @@ TransferStatus: RT_CLASS_1 에서는 `0x00` [사양 확인 필요].
  AlarmDstEndpoint (2)   ← 상대의 LocalAlarmReference (Connect 의 AlarmCRBlockReq)
  AlarmSrcEndpoint (2)   ← 나의 LocalAlarmReference (AlarmCRBlockRes 로 알려준 값)
  PDUType (1)            ← 하위 니블 Type: 1 DATA, 2 NACK, 3 ACK, 4 ERR; 상위 니블 Version (1)
- AddFlags (1)           ← WindowSize(하위 니블)=1, TACK 비트 [사양 확인 필요: 비트 위치]
- SendSeqNum (2)         ← 0x0000~0x7FFF 순환 [사양 확인 필요: 초기값]
- AckSeqNum (2)
- VarPartLen (2)         ← 뒤따르는 블록 길이
+ AddFlags (1)           ← 하위 니블 WindowSize, 비트 4(0x10) = TACK. 첫 DATA 는 0x11
+ SendSeqNum (2)         ← 첫 DATA 는 0xFFFF. 그 다음부터 0x0000~0x7FFF
+ AckSeqNum (2)          ← 첫 DATA 는 0xFFFE (아직 ACK 할 것 없음)
+ VarPartLen (2)         ← 뒤따르는 블록 전체 길이 (BlockHeader 포함)
  AlarmNotification 블록 (0x0001 High / 0x0002 Low):
    AlarmType(2) API(4) Slot(2) Subslot(2) ModuleIdentNumber(4) SubmoduleIdentNumber(4) AlarmSpecifier(2) [USI(2)+데이터]
 ```
 
-[검증: scapy `PNIORealTimeAcyclicPDUHeader`, `AlarmNotificationPDU` 필드 순서]
+[검증: scapy `PNIORealTimeAcyclicPDUHeader`, `AlarmNotificationPDU` 필드 순서. 첫 시퀀스는 p-net
+`pf_alarm.c` 와 Wireshark 가 FFFF/FFFE 다.]
 
-scapy 로 만든 사양 형태 예 (Diagnosis 알람, slot1/subslot1; VarPartLen 은 26 = `00 1a` 로 채워야 함 — scapy 가
-자동 계산하지 않아 아래 덤프에는 `00 00` 으로 나옴):
+사양 형태의 첫 Diagnosis DATA (High, VarPartLen `00 1a` = 블록 26바이트, BlockLength `00 16` 은 버전부터
+AlarmSpecifier 까지 22바이트):
 
 ```
- fc 01 | 00 01 | 00 02 | 11 | 11 | 00 00 | ff ff | 00 1a
+ fc 01 | 00 01 | 00 02 | 11 | 11 | ff ff | ff fe | 00 1a
  | 00 01 00 16 01 00 | 00 01 (Diagnosis) | 00 00 00 00 | 00 01 | 00 01 | 00 00 00 10 | 00 00 00 11 | 00 00
 ```
 
@@ -1444,20 +1499,42 @@ AlarmType 대표값 [사양 확인 필요]: `0x0001` Diagnosis, `0x0002` Process
 `0x0006` Update, `0x000C` Diagnosis disappears. USI `0x8000` = ChannelDiagnosis, `0x8002` ExtChannelDiagnosis,
 `0x0000`–`0x7FFF` 제조사 정의.
 
-이 저장소의 알람 (**더미**) **[검증: golden `alarm_low.pcap`, 하네스]**:
+이 저장소의 첫 Low DATA (오라클 `ALARM fe01`, Connect 의 LocalAlarmReference 1, 58바이트)
+**[검증: 하네스]**. VLAN TCI 는 `0xA000`. High(`fc01`)는 같은 RTA 헤더에 TCI `0xC000`, 블록 타입 `00 01` 이다.
 
 ```
- 0000  00 11 22 33 44 55 02 fb 00 00 00 01 88 92 fc 01
- 0010  00 01 00 01 01 00 00 01 00 00 00 0c 00 01 00 00
- 0020  00 01 80 00 00 00 00 00 00 00 00 00 00 00
+ 0000  00 11 22 33 44 55 02 fb 00 00 00 01 81 00 a0 00
+ 0010  88 92 fe 01 00 01 00 01 11 11 ff ff ff fe 00 1a
+ 0020  00 02 00 16 01 00 00 01 00 00 00 00 00 00 00 01
+ 0030  00 00 00 00 00 00 00 00 00 00
 ```
 
-`dst=1, src=1, PDUType=0x01(버전 니블 0), AddFlags=0, SendSeq=1, AckSeq=0, VarPartLen=12`, 그 뒤 `00 01 00 00 00 01 80 00`
-+ 0 패딩. 코드 주석대로 "Minimal RTA AlarmNotification. Not a full PI alarm state machine."
-([pn_sec.c:39-52](../../stacks/profinet/src/pn_sec.c)). 사양 파서로 보면 블록 헤더(`00 01` 타입, 길이 `00 00`)부터
-깨진다. ACK 수신·재전송·시퀀스 관리·엔드포인트 협상이 없다 — [docs/ctt_pn_bundle.md](../ctt_pn_bundle.md) 3.2 도
-"dummy TX 만"이라 명시한다. 코드 주석의 "manufacturer-specific USI" 는 `0x8000` 인데, 이 값은 표준 ChannelDiagnosis
-USI 다.
+`PDUType 0x11`(버전 1, DATA), `AddFlags 0x11`(WindowSize 1 + TACK), SendSeq `FFFF`, AckSeq `FFFE`,
+VarPartLen `001A`. 블록 타입 `0002`(Low), BlockLength `0016`, AlarmType Diagnosis `0001`.
+초기값은 `pn_alarm_arm` 의 `RTA_SEQ_INIT` / `RTA_ACK_NONE` 이고, 바이트는 `put_notification` 이 만든다.
+
+ACK-RTA: 컨트롤러 DATA 에 TACK 가 있고 SendSeq 가 `exp_seq` 와 같으면 `send_ack_rta` 가 보낸다.
+PDUType `0x13`(버전 1, ACK), AddFlags 는 WindowSize 만(`0x01`, TACK 없음), SendSeqNum 은 `send_seq_o`,
+AckSeqNum 은 방금 받은 `exp_seq`, VarPartLen 0. 재전송 저장은 하지 않는다. 하네스가 엔드포인트 1·1,
+SendSeq `FFFF` 인 컨트롤러 DATA 를 넣은 뒤의 ACK (32바이트, Low 태그):
+
+```
+ 0000  00 11 22 33 44 55 02 fb 00 00 00 01 81 00 a0 00
+ 0010  88 92 fe 01 00 01 00 01 13 01 ff fe ff ff 00 00
+```
+
+재전송: `pn_alarm_poll` 이 `RTATimeoutFactor × 100ms` 안에 ACK 가 없으면 저장해 둔 DATA 를 다시 보낸다.
+횟수는 Connect 의 RTARetries. 오라클 기본은 factor 1, retries 3 이라 같은 FFFF/FFFE DATA 가 세 번 더 나간
+뒤 ERR 로 끝난다. ERR-RTA 는 `pn_alarm_send_err` 가 Low 채널로 보낸다. PDUType `0x14`, AddFlags `0x01`,
+VarPartLen 4, 본문 `CF 81 FD` + code2. `pn_ar_abort` 가 이유를 code2 로 바꾼다. data-hold `0x05`, CMI
+`0x06`, 알람 ACK 타임아웃 `0x08`, DCP 이름 `0x1F`, DCP reset `0x20`, 그 밖은 `0x0D`. 위 재전송 끝의 ERR
+(36바이트, code2 `0x08`):
+
+```
+ 0000  00 11 22 33 44 55 02 fb 00 00 00 01 81 00 a0 00
+ 0010  88 92 fe 01 00 01 00 01 14 01 ff ff ff fe 00 04
+ 0020  cf 81 fd 08
+```
 
 ---
 
@@ -1634,8 +1711,16 @@ else {
 - 사양: BlockQualifier=1(영구) 로 Set 된 이름/IP 는 **전원이 꺼져도 유지**돼야 한다(비휘발 저장).
   "Reset to Factory"(Control 0x05/0x06) 는 이름·IP·I&M1-4 등을 공장값으로 되돌린다 [사양 확인 필요: 대상 목록].
   AR 이 살아 있는 동안의 Set 처리(거부 여부)도 규칙이 있다 [사양 확인 필요].
-- **이 저장소**: 이름/IP 는 `cfg` (RAM) 에만 있고 재시작하면 config JSON 값으로 돌아간다. BlockQualifier 는 무시
-  ([pn_dcp.c:263-265](../../stacks/profinet/src/pn_dcp.c) 는 앞 2바이트를 건너뛸 뿐). Reset to Factory 미구현. AR 중에도 Set 허용.
+- **이 저장소**: `pn_cfg_t.nvm_dir` 가 비어 있으면 이름·IP·I&M1–4 는 RAM 뿐이다. 디렉터리가 있으면
+  `pn_stack_create` 가 `pn-ip.bin`(매직 `PNIP`, NameOfStation + IP suite)과 `pn-im.bin`(매직 `PNIM`, I&M1–4)을
+  붙인다 (`nvm_install_file`).
+  - DCP Set 의 BlockQualifier bit0 이 1(영구)이면 그 값을 파일에 남긴다. 0(임시)이면 저장된 이름 또는 IP suite
+    를 지운다 (`pn_nvm_after_name`, `pn_nvm_after_ip`). I&M1–4 쓰기는 `pn_nvm_after_im`.
+  - Reset to Factory 와 Reset Factory Settings 는 `apply_reset` 이 `pn_nvm_after_reset` 으로 해당 파일을
+    지운다. 모드(BlockQualifier >> 1) 1 은 I&M, 2 는 이름+IP, 3/4/8/9 는 둘 다. 예약 모드는 바꾸지 않고
+    BlockError `0x03`.
+  - IP 값이 실제로 바뀌는 Set 은 AR 이 동작 중이면 거부한다. 이름 변경은 AR 을 중단하고, `reject_dcp_set` 이면
+    거부한다 (`apply_set_block`).
 
 ### 6.8 Signal (깜빡임)
 
@@ -1694,7 +1779,9 @@ CC-B 는 SNMP 에이전트(v1)로 MIB-II(system, interfaces), LLDP-MIB(로컬/�
 - ProfileID `0xF600` = Generic Device [사양 확인 필요], IM_Version `0x0101` = 1.1.
 - I&M0 은 모든 PROFINET 장치 필수, I&M1–3 은 CC-B 등에서 요구될 수 있음, 값은 **비휘발 저장** [사양 확인 필요].
 - 이 저장소 쓰기 경로는 "앞에 6바이트 BlockHeader(타입 `0x0020`~`0x0030`)가 있으면 떼고" 저장한다
-  (`im_payload`, [pn_record.c:12-23](../../stacks/profinet/src/pn_record.c)). 읽기는 헤더 없이 raw 를 준다.
+  (`im_payload`). I&M0 읽기 응답은 IODReadResHeader 와 I&M0 BlockHeader 를 포함하고, OrderID 20바이트는
+  공백 패딩이다(5.d.7). `nvm_dir` 가 있으면 I&M1–4 는 `pn-im.bin` 에도 남는다(6.7). 표의 RAM 은 그
+  디렉터리가 비었을 때다.
 - 컨트롤러/툴은 `0xF840` I&M0FilterData 로 "어느 서브모듈이 I&M 을 갖나"를 먼저 읽는 경우가 많다 [사양 확인 필요].
   이 저장소는 모르는 인덱스에 4바이트 0 을 준다.
 
@@ -1863,23 +1950,36 @@ Identify 필터 불일치는 **무응답**이 정답이다(멀티캐스트에 "�
 |------|------|------|
 | RPC 80바이트 미만 / ptype≠request | 무응답 (`-EINVAL`) | [pn_rpc.c:482-488](../../stacks/profinet/src/pn_rpc.c) |
 | 알 수 없는 opnum (5 ReadImplicit 포함) | 무응답 (`-ENOSYS`) | [pn_rpc.c:681-683](../../stacks/profinet/src/pn_rpc.c) |
-| Connect: Sec1 검증 실패 / 다른 컨트롤러의 AR 존재 | **에러 응답**: 스텁 = `04 00 00 00 ×3, 0, 04` + `81 00 00 00` | `reply_pnio_err` [pn_rpc.c:459-467](../../stacks/profinet/src/pn_rpc.c) |
+| Connect: 다른 컨트롤러가 AR 이 있는 동안 요청 | PNIOStatus `DB 81 40 04` (`PN_PNIO_ERR_NO_AR_RESOURCES`). LE drep `04 40 81 DB`. 블록 없음 | `reply_pnio_err` |
+| Connect: Sec1 HMAC 실패, 또는 블록 파싱 실패 | PNIOStatus `0x81000000` (`PN_PNIO_ERR_LEGACY`). LE drep `00 00 00 81`. 같은 NDR, 블록 없음 | `verify_connect_sec` / `parse_ar_iocr` 실패 |
+| Connect: 입력 주기가 `cycle_us` 보다 짧거나 RR 범위 밖 | PNIOStatus `DB 81 02 0B`. LE drep `0B 02 81 DB` | `check_input_iocr_min` |
+| Connect: `IOCRTagHeader` 가 PCP 6·VID 0 이 아님 (블록 32바이트 이상) | PNIOStatus `DB 81 02 11`. LE drep `11 02 81 DB` | `check_connect_tag_headers` |
+| Connect: `AlarmCRTagHeaderHigh` 가 PCP 6·VID 0 이 아님 (블록 18바이트 이상) | PNIOStatus `DB 81 04 0B`. LE drep `0B 04 81 DB` | `check_connect_tag_headers` |
+| Connect: `AlarmCRTagHeaderLow` 가 PCP 5·VID 0 이 아님 (블록 20바이트 이상) | PNIOStatus `DB 81 04 0C`. LE drep `0C 04 81 DB` | `check_connect_tag_headers` |
 | Control/Write: AR 없음 | 무응답, "fail closed" | [pn_rpc.c:582-585, 661-664](../../stacks/profinet/src/pn_rpc.c) |
 | Release/Control/Read/Write: IP·ARUUID 불일치 | 무응답 (`-EPERM`) | [pn_rpc.c:555-574, 586-604, 638-645, 665-672](../../stacks/profinet/src/pn_rpc.c) |
 | 모르는 레코드 index 읽기 | 성공 + 4바이트 0 | [pn_record.c:94-100](../../stacks/profinet/src/pn_record.c), CTT `record_unknown_index.yaml` |
 | DCP 헤더 파싱 실패 / 응답 타입 | 무시 | [pn_dcp.c:503-509](../../stacks/profinet/src/pn_dcp.c) |
 | DCP Set 서명 실패 / 이름 규칙 위반 | ServiceType 5 + BlockError 3 | [pn_dcp.c:528-540](../../stacks/profinet/src/pn_dcp.c) |
 
-Connect 에러 응답 **[검증: 하네스]** (NDR 이후):
+다른 컨트롤러의 Connect **[검증: 하네스]** (`test_connect_second_controller_out_of_ar_resources` 와 같은 요청).
+NDR 은 PNIOStatus, ArgsLength 0, MaxCount 0, Offset 0, ActualCount 0 이고 블록이 없다.
 
 ```
- 0050  04 00 00 00 04 00 00 00 04 00 00 00 00 00 00 00
- 0060  04 00 00 00 81 00 00 00
+ 0050  04 40 81 db 00 00 00 00 00 00 00 00 00 00 00 00
+ 0060  00 00 00 00
 ```
 
-**[차이]** 사양 파서에는 PNIOStatus=`04 00 00 00`(의미 없는 값)과 길이 4 의 데이터 `81 00 00 00` 로 보인다.
-사양 형태라면 PNIOStatus 자리에 `DB 81 xx yy` 가 오고 블록이 없어야 한다. 무응답(`-EPERM`)은 컨트롤러 입장에서
-RPC 타임아웃·재시도로 이어진다 — 즉 오류 원인을 알려주지 못한다.
+입력 주기 1ms (SCF 32, RR 1, `cycle_us` 8000) **[검증: 하네스]**:
+
+```
+ 0050  0b 02 81 db 00 00 00 00 00 00 00 00 00 00 00 00
+ 0060  00 00 00 00
+```
+
+Sec1 실패의 상태 정수 `0x81000000` 도 같은 `reply_pnio_err` / `wr32e` 가 LE 로 쓰면 `00 00 00 81` 이다.
+오라클 파이프는 `security_class` 를 0 으로 두므로 이 경로는 이번 캡처의 와이어에 없다. 블록 파싱 실패도
+같은 상수를 쓴다. 무응답(`-EPERM`)인 경우는 컨트롤러 입장에서 RPC 타임아웃·재시도로 이어진다.
 
 ### 9.5 제한값
 
@@ -1896,7 +1996,8 @@ RPC 타임아웃·재시도로 이어진다 — 즉 오류 원인을 알려주�
 | 동시 AR | **1** | 장치별 (GSDML) | `pn_ar_t ar` |
 | poll 당 이더넷 프레임 | 16 | | [pn_stack.c:244-254](../../stacks/profinet/src/pn_stack.c) |
 | poll 당 RPC 데이터그램 | 1 | | [pn_rpc.c:697-712](../../stacks/profinet/src/pn_rpc.c) |
-| 지연 Identify 대기열 | 1 | | [pn_internal.h:90-94](../../stacks/profinet/include/pn_internal.h) |
+| 지연 Identify 대기열 | **4** (`PN_DCP_IDENT_PENDING_MAX`). 키는 요청자 MAC + Xid. 같은 키가 기다리면 갱신하지 않는다. 가득 차면 새 요청은 버리고 로그만 남긴다. delay 0 은 큐에 넣지 않고 바로 보낸다 | | `queue_or_send_ident`, `pn_dcp_poll` |
+| 비휘발 저장 | `nvm_dir` 가 있으면 `pn-ip.bin` / `pn-im.bin`. 비어 있으면 RAM·config 만 | 영구 Set 은 전원이 꺼져도 유지 | 6.7 |
 | LLDP 주기 / TTL | 5 s / 20 s | 5 s / 20 s | [pn_stack.c:261-265](../../stacks/profinet/src/pn_stack.c), [pn_lldp.c:40](../../stacks/profinet/src/pn_lldp.c) |
 | CMI 활동 타임아웃 | 2 s 고정 | Factor × 100 ms | [pn_internal.h:48](../../stacks/profinet/include/pn_internal.h) |
 | 기본 data-hold 배수 | 3 | Connect 값 | [pn_internal.h:47](../../stacks/profinet/include/pn_internal.h) |
@@ -2124,7 +2225,7 @@ static size_t ndr_res(uint8_t *out, const uint8_t status[4],
 | 레코드 | [pn_record.c:12-164](../../stacks/profinet/src/pn_record.c) | `im_payload`, `pn_record_read`, `pn_record_write` |
 | RT 수신 / 송신 | [pn_rt.c:69-148](../../stacks/profinet/src/pn_rt.c) | `pn_rt_on_frame`, `pn_rt_send_if_due` |
 | 워치독 / abort | [pn_rt.c:8-67](../../stacks/profinet/src/pn_rt.c) | `pn_ar_abort`, `ar_controller_live`, `pn_ar_watchdog` |
-| HMAC 검증 / 알람 더미 | [pn_sec.c:10-64](../../stacks/profinet/src/pn_sec.c) | `pn_sec_hmac`, `pn_sec_ok`, `pn_alarm_send_dummy` |
+| HMAC 검증 / 알람 RTA | [pn_sec.c](../../stacks/profinet/src/pn_sec.c) | `pn_sec_hmac`, `pn_alarm_arm`, `pn_alarm_poll`, `pn_alarm_send_err` |
 | SHA-256 / HMAC | [pn_crypto.c:28-167](../../stacks/profinet/src/pn_crypto.c) | `pn_sha256`, `pn_hmac_sha256` |
 | SNMP | [pn_snmp.c:10-127](../../stacks/profinet/src/pn_snmp.c) | `pn_snmp_handle`, `pn_snmp_poll` |
 | 어댑터 | [profinet_adapter.c:114-337](../../adapters/profinet/profinet_adapter.c) | `pn_init`, `pn_connect`, `pn_poll_cycle`, `pn_read_point`, `pn_write_point`, `pn_health`, `profinet_adapter_create` |
@@ -2190,7 +2291,7 @@ config 키 (`protocol_params`) — [config/example.profinet.json](../../config/e
 | EPM, ReadImplicit(opnum 5), RPC 단편화 | 없음 | `pn_rpc_handle` 분기 |
 | ExpectedSubmodule 비교 / ModuleDiffBlock | 없음 | 11.5 |
 | 진단 레코드 / 진단 알람 / Alarm ACK | 없음 | 7.3, 5.f |
-| 비휘발 저장 (이름, IP, I&M) | 없음 | 6.7 |
+| 비휘발 저장 (이름, IP, I&M) | `nvm_dir` 가 비어 있으면 없음. 있으면 `pn-ip.bin` / `pn-im.bin` | 6.7 |
 | OS IP 적용 (`apply_os_ip`) | 필드만 존재 | [pn_stack.h:44](../../stacks/profinet/include/pn_stack.h) |
 | LLDP 수신 / SNMP MIB | 없음 / sysName 고정 응답 | 5.c, 7.1 |
 | 포트 서브모듈(0x8001) 진단, PDev 레코드 | 없음 | — |
@@ -2208,13 +2309,13 @@ config 키 (`protocol_params`) — [config/example.profinet.json](../../config/e
 | D3 | Hello 목적지 | `01:0E:CF:00:00:01` | `…:00` | [pn_dcp.c:581](../../stacks/profinet/src/pn_dcp.c) | [사양 확인 필요] | FSU 없으면 영향 적음 |
 | D4 | Set 응답 | 블록별 Response, 미지원은 BlockError | 대표 1개, 미적용 블록도 OK | [pn_dcp.c:541-563](../../stacks/profinet/src/pn_dcp.c) | 하네스 | 툴이 잘못된 성공을 봄 |
 | D5 | Set 실패 | ServiceType 1 + BlockError | ServiceType 5 + BlockError 3 | [pn_dcp.c:480-494](../../stacks/profinet/src/pn_dcp.c) | 하네스 | 오류 원인 오해 |
-| D6 | Get | 요청 항목만 | 전체 블록 | [pn_dcp.c:520-526](../../stacks/profinet/src/pn_dcp.c) | 하네스 | D1 과 겹쳐 해석 실패 |
-| D7 | Set IP | OS 인터페이스 적용, 영구 저장 | 변수만 | [pn_dcp.c:277-284](../../stacks/profinet/src/pn_dcp.c) | 코드 | **컨트롤러가 준 IP 로 RPC 도달 불가** |
-| D8 | LLDP | PNO OUI `00-0E-CF`, PortID `port-001`, 802.3 TLV | OUI `00-0C-CF`, PortID=MAC, 802.3 없음 | [pn_lldp.c:34-52](../../stacks/profinet/src/pn_lldp.c) | 하네스 | 토폴로지/이웃 기능 불가 |
+| D6 | Get | 요청한 (Option, Suboption) 쌍마다 블록 하나 | 쌍마다 하나. 미지원은 NegRes `05 04` + BlockError. All `FF/FF` 만 전부 | `append_get_selector` | 하네스 | D1(BlockInfo)이 남아 있으면 값 해석이 어긋날 수 있음 |
+| D7 | Set IP / 이름 | OS 인터페이스 적용, 영구 저장 | 기본 `apply_os_ip=0` 이라 NIC 는 그대로. `nvm_dir` 가 있으면 영구 Set 을 `pn-ip.bin` 에 남긴다 | `pn_nvm_after_ip`, `pn_os_apply_configured_ip` | 코드 | 기본 설정에서는 컨트롤러가 준 IP 로 OS 가 RPC 를 받지 않음 |
+| D8 | LLDP | PNO OUI `00-0E-CF`, PortID `port-001`, Port Status·Chassis MAC·MAC/PHY·Management Address | 송신은 그 필드와 같다. 수신은 무시 | `pn_lldp_send` | 하네스 | 이웃 테이블은 여전히 없음 |
 | D9 | RPC drep/UUID | drep 존중, 인터페이스/객체 UUID 검사, EPM | LE 가정, 검사 없음, EPM 없음 | [pn_rpc.c:482-495](../../stacks/profinet/src/pn_rpc.c) | 코드 | EPM Lookup 을 Read 로 오인 |
 | D10 | NDR 응답 | 첫 4B = PNIOStatus | ArgsLength 복사 | [pn_rpc.c:415-424](../../stacks/profinet/src/pn_rpc.c) | 하네스 + scapy (`status=72`) | **모든 RPC 응답이 오류로 보임** |
-| D11 | ARBlockRes | ResponderUDPRTPort `0x8892` | `0x8894` | [pn_rpc.c:353](../../stacks/profinet/src/pn_rpc.c) | scapy 기본값 | [사양 확인 필요] |
-| D12 | AlarmCRBlockRes | 본문 6B | 8B | [pn_rpc.c:368-374](../../stacks/profinet/src/pn_rpc.c) | scapy (`Raw 00 a0`) | 블록 길이 불일치 |
+| D11 | ARBlockRes | ResponderUDPRTPort `0x8892` | `0x8892` (`PN_ETHTYPE_PN`) | `build_connect_res_blocks` | 하네스 | 차이 없음 |
+| D12 | AlarmCRBlockRes | 본문 6B | 본문 6B (`00 01`, LocalAlarmReference, MaxAlarmDataLength 200). BlockLength 8 | `build_connect_res_blocks` | 하네스 | 차이 없음 |
 | D13 | ExpectedSubmodule | 비교 + ModuleDiffBlock | 무시 | [pn_rpc.c:234-278](../../stacks/profinet/src/pn_rpc.c) | 코드 | 구성 오류를 못 알림 |
 | D14 | IODWriteReq | 헤더 64B, 데이터는 헤더 뒤 | 본문+34 에서 읽음 | [pn_rpc.c:120-140](../../stacks/profinet/src/pn_rpc.c) | 하네스 (I&M1 이 0 으로) | **파라미터/I&M 쓰기 오염** |
 | D15 | Write/Read 응답 | IODWrite/ReadResHeader | 4B 0 / raw 데이터 | [pn_rpc.c:648-680](../../stacks/profinet/src/pn_rpc.c) | 하네스 | 응답 해석 실패 |
@@ -2223,17 +2324,17 @@ config 키 (`protocol_params`) — [config/example.profinet.json](../../config/e
 | D18 | Release | `0x0114` → `0x8114` | `0x0114` 미인식, 무응답 | [pn_rpc.c:157-172, 553-580](../../stacks/profinet/src/pn_rpc.c) | 하네스 (`rc=-1 ar=1`) | 정상 해제 실패, 타임아웃 의존 |
 | D19 | CMI 타임아웃 | ActivityTimeoutFactor×100ms | 2 s 고정 | [pn_internal.h:48](../../stacks/profinet/include/pn_internal.h) | 코드 | 느린 시동 시 AR 소실 |
 | D20 | RT 송신 주기 | Input CR SCF×RR | `cfg.cycle_us` | [pn_rt.c:99-102](../../stacks/profinet/src/pn_rt.c) | 코드 | 설정 불일치 시 컨트롤러 워치독 |
-| D21 | C_SDU | 오프셋대로, IOCS 포함, ≥40B 패딩 | data+IOPS, IOCS 없음, 패딩 없음 | [pn_rt.c:117-130](../../stacks/profinet/src/pn_rt.c) | 하네스 | 길이 불일치 프레임 폐기 가능 |
-| D22 | DataStatus | `0x35` (Run 비트 0x10) | `0x25` (Run 없음=Stop) | [pn_types.h:76-78](../../stacks/profinet/include/pn_types.h) | scapy | 입력이 Stop 상태로 해석 |
+| D21 | C_SDU | 오프셋대로, IOCS 포함. 태그 없으면 ≥40, 있으면 ≥36 | 목록이 있으면 오프셋·IOCS. 없으면 data+IOPS. 태그 송신은 C_SDU 36 까지 0 패딩 | `pack_input_csdu`, `pn_rtc1_pad_min_csdu` | 하네스 | 목록 없는 Connect 만 오프셋이 어긋남 |
+| D22 | DataStatus | `0x35` (Run 비트 0x10) | `0x35` | `pn_rt_send_if_due`, `PN_DATASTATUS_RUN` | 하네스 | 차이 없음 |
 | D23 | CycleCounter | SCF×RR 씩 증가 [사양 확인 필요] | +1 | [pn_rt.c:126](../../stacks/profinet/src/pn_rt.c) | 코드 | 일부 컨트롤러 경고 가능 |
-| D24 | VLAN 태그 송신 | IOCRTagHeader 반영(PCP 6) | 태그 없음 | [pn_eth.c:37-49](../../stacks/profinet/src/pn_eth.c) | 하네스 | 혼잡 시 우선순위 없음 |
+| D24 | VLAN 태그 송신 | RTC1·알람은 항상 태그. PCP 6 / 알람 Low PCP 5 | RTC1·알람 High `0xC000`, Low `0xA000`. Connect 태그 헤더를 복사하지 않음. DCP·LLDP 는 없음 | `pn_rt_send_if_due`, `send_tagged_alarm` | 하네스, [20261007 감사](../reports/audits/20261007-pn-tag-header.md) | 송신 우선순위는 있음. 수신 Connect 는 IOCR PCP 6·VID 0 (`DB 81 02 11`), Alarm High PCP 6·VID 0 (`DB 81 04 0B`), Alarm Low PCP 5·VID 0 (`DB 81 04 0C`). 필드가 없는 짧은 블록은 통과 |
 | D25 | 출력 소비 | IOPS/DataStatus 해석, DHT 후 대체값 | 무조건 복사, abort 시 이미지 유지 | [pn_rt.c:69-91, 8-20](../../stacks/profinet/src/pn_rt.c) | 코드 | **안전 상태 전환 없음** |
-| D26 | Alarm | RTA 상태기계, 올바른 블록, ACK | 더미 바이트 | [pn_sec.c:30-64](../../stacks/profinet/src/pn_sec.c) | scapy | 알람 해석 불가 |
-| D27 | Abort 통지 | ERR-RTA-PDU [사양 확인 필요] | 없음 | [pn_rt.c:8-20](../../stacks/profinet/src/pn_rt.c) | 코드 | 컨트롤러는 자체 타임아웃으로만 앎 |
+| D26 | Alarm | RTA DATA/ACK, 시퀀스, 재전송 | 첫 DATA 는 FFFF/FFFE, AddFlags `0x11`, VarPartLen 은 블록 전체. ACK-RTA 와 재전송이 있다 | `put_notification`, `send_ack_rta`, `pn_alarm_poll` | 하네스 | AlarmAck 블록(`0x8001`)은 이 표의 대상이 아님 |
+| D27 | Abort 통지 | ERR-RTA-PDU | Low 로 `CF 81 FD` + code2 (`pn_alarm_send_err`). ACK 타임아웃은 `0x08` | `pn_ar_abort` | 하네스 | 차이 없음 |
 | D28 | SNMP | 요청 파싱, request-id 에코, MIB | 고정 응답, request-id=1 | [pn_snmp.c:53-106](../../stacks/profinet/src/pn_snmp.c) | 하네스 | 매니저가 응답 폐기 |
-| D29 | I&M0 OrderID | 공백 패딩 문자열 | 마지막 바이트 NUL | [pn_record.c:38](../../stacks/profinet/src/pn_record.c) | 하네스 | 표시 문제 |
-| D30 | 에러 응답 | `DB 81 xx yy` 등 | `81 00 00 00` 을 데이터로 / 무응답 | [pn_rpc.c:459-467](../../stacks/profinet/src/pn_rpc.c) | 하네스 | 원인 진단 불가 |
-| D31 | GSDML | 인터페이스/포트 서브모듈, UseableModules, 타이밍, 인증 정보 | 최소 형태, MinDeviceInterval 1ms | [gsdml:30-74](../../stacks/profinet/gsdml/GSDML-V2.35-Fieldbus-PN-Device.xml) | [사양 확인 필요] | import/구성 실패 가능 |
+| D29 | I&M0 OrderID | 20옥텟, 공백 패딩 | 20옥텟, 공백 패딩 (`"FB-ARCH-PN-DEV      "`) | `pn_record_read` | 하네스, [20261004 감사](../reports/audits/20261004-pn-im0.md) | 차이 없음 |
+| D30 | Connect 에러 | `DB 81 xx yy` 등, 블록 없음 | 다른 컨트롤러 `DB 81 40 04`, 짧은 주기 `DB 81 02 0B`, Sec1·파싱 실패 `0x81000000`. 모두 `reply_pnio_err` | `pn_rpc.c` | 하네스(앞의 둘). Sec1 은 같은 인코더 | 상태 코드로 구분됨 |
+| D31 | GSDML | 인터페이스/포트, UseableModules, 8ms 타이밍, CC-B | 파일에 Interface/Port, UseableModules, MinDeviceInterval 256, SendClock 32, RR 8…512, CertificationInfo B 가 있다. 파일명 날짜와 `Length="0"` 은 [사양 확인 필요] | [GSDML](../../stacks/profinet/gsdml/GSDML-V2.35-Fieldbus-PN-Device.xml) | 파일 | Checker 통과는 확인하지 않음 |
 
 요약: 이 스택은 **자체 CTT 기준으로 일관되게 동작하는 "형태가 비슷한" 구현**이고, 표준 컨트롤러와의 상호운용은
 D1·D10·D14·D16·D17 만으로도 성립하기 어렵다고 판단된다(실기 미확인). 수정 우선순위를 매긴다면 D1 → D10 → D16/D17
@@ -2446,7 +2547,7 @@ mock (`iface: "mock"`)은 아무 권한도 필요 없다 — raw 소켓·UDP 를
 - [ ] (FSU 시) Hello → `01:0E:CF:00:00:01`
 
 **LLDP / SNMP**
-- [ ] LLDP: Chassis=Name, Port=`port-001`, TTL 20/5s, 802.3 TLV, PNO TLV(`00-0E-CF`), Mgmt Addr
+- [ ] LLDP: Chassis=Name, Port=`port-001`(subtype 7), TTL 20/5s, PNO OUI `00-0E-CF` 의 Port Status·Chassis MAC, IEEE 802.3 MAC/PHY, Management Address
 - [ ] LLDP 수신·이웃 테이블
 - [ ] SNMPv1: request-id 에코, Get/GetNext, MIB-II system/interfaces, LLDP-MIB
 
@@ -2462,7 +2563,7 @@ mock (`iface: "mock"`)은 아무 권한도 필요 없다 — raw 소켓·UDP 를
 - [ ] CMI 타임아웃 = Factor×100ms
 
 **RT**
-- [ ] Input CR 주기(SCF×RR)로 송신, C_SDU 오프셋, IOPS/IOCS, ≥40B, CycleCounter, DataStatus `0x35`, VLAN PCP
+- [ ] Input CR 주기(SCF×RR)로 송신, C_SDU 오프셋, IOPS/IOCS, 태그 시 C_SDU ≥36 (태그 없으면 ≥40), CycleCounter, DataStatus `0x35`, VLAN PCP
 - [ ] Output CR 소비: FrameID/길이/IOPS/DataStatus 검사, DHT 감시, 대체값, abort 통지
 
 **Alarm / 진단 / I&M**
@@ -2486,7 +2587,7 @@ mock (`iface: "mock"`)은 아무 권한도 필요 없다 — raw 소켓·UDP 를
 | Set 실패 응답 | 5.b.8 | 하네스 |
 | LLDPDU | 5.c | 하네스 |
 | Connect 요청 362B | 5.d.4 | 하네스 + scapy |
-| Connect 응답 172B (이 저장소) | 5.d.5 | 하네스 + scapy |
+| Connect 응답 210B (이 저장소) | 5.d.5 | 하네스 |
 | Write 요청 (사양 형태) / Write 응답 (사양 형태) | 5.d.6 | 하네스 / scapy 생성 |
 | Read I&M0 응답 (이 저장소) / I&M0 레코드 (사양 형태) | 5.d.7 | 하네스 / scapy 생성 |
 | PrmEnd 요청·응답 / Control 응답 (사양 형태) | 5.d.8 | 하네스 + scapy |
@@ -2609,9 +2710,9 @@ mock (`iface: "mock"`)은 아무 권한도 필요 없다 — raw 소켓·UDP 를
 | 항목 | 방법 | 결과 |
 |------|------|------|
 | 빌드/테스트 | `cmake -DBUILD_DAEMON=OFF -DBUILD_CTT=ON -DENABLE_PN_TESTS=ON` (별도 빌드 디렉토리), `ctest -R "pn\|profinet" -LE soak_ci` | 34/34 통과 |
-| golden 바이트 | `tests/golden/profinet/*.pcap` 7개를 hex 덤프 | 5.b.4, 5.b.6, 5.f 에 사용 |
-| 스택 입출력 | 스크래치 C 하네스: `pn_eth_ops_t` 로 송신 프레임 캡처, `pn_stack_handle_eth` / `pn_rpc_handle` / `pn_stack_handle_snmp` 에 이 문서의 요청 바이트 주입 | "[검증: 하네스]" 표시 예제 전부. 주요 관측: 사양형 Connect 수락(`in=8001 out=8002 scf=32 rr=32 dh=3`), 사양형 Write 가 I&M1 을 0 으로 덮음, `0x0114` Release 거부(`rc=-1 ar=1`), RT DataStatus `0x25`, 서명 Set 수락·변조 거부 |
-| 독립 교차 확인 | scapy 2.7.0 `contrib/pnio.py`·`pnio_dcp.py`·`pnio_rpc.py` 로 (a) 이 문서의 Connect 요청 역파싱 — 모든 필드 의도대로, (b) 이 저장소 응답 역파싱 — `status=72`, `CMResponderUDPRTPort=34964`, AlarmCRBlockRes 여분 `00 a0`, PrmEnd 응답이 `IODBlockReq_plug` 로 해석, Identify 응답의 이름이 `nsor-line1` 로 깨짐, RT DataStatus 에 `run` 없음, (c) 사양형 Identify.res(손 작성)·Control/Write/Read 응답·I&M0·Alarm 생성 | 5장 "[검증: scapy]" 표시 전부 |
+| golden 바이트 | `tests/golden/profinet/*.pcap` 7개를 hex 덤프 | 5.b.4, 5.b.6 에 사용. 5.f 알람은 오라클 파이프 캡처로 바뀌었다 |
+| 스택 입출력 | 2026-11-30: `pn_oracle_pipe` + `tests/oracle/test_pn_oracle.py` 의 `connect_pdu` / `dcp_get` / `record_read` / `a1115_rta`. 그 전 기록은 스크래치 C 하네스 | 5.b.7, 5.c, 5.d.5, 5.d.7, 5.e.4, 5.f, 9.4 의 "[검증: 하네스]" 는 이 캡처. 예전 관측(RT DataStatus `0x25`, Connect 포트 `0x8894`, AlarmCR 여분 `00 a0`)은 현재 프레임과 다르다. Write 가 I&M1 을 0 으로 덮는지, `0x0114` Release 거부는 이번에 다시 보지 않았다 |
+| 독립 교차 확인 | scapy 2.7.0 로 Connect 요청을 만들고, 파이프 응답의 PNIOStatus·블록 타입을 읽음 | 5.d.5 성공 응답은 status 0, 포트 `0x8892`, AlarmCR 본문 6바이트. 5.e.4 DataStatus 는 `0x35` |
 | 코드 대조 | 이 문서의 모든 `경로:줄` 인용은 작성 시점 소스에서 확인 | — |
 | 실 컨트롤러 | **하지 않음** (TIA/CODESYS/실 PLC 없음) | 11.5 "영향" 열은 추정 |
 | IEC 원문 | **대조하지 않음** (저장소에 없음) | [사양 확인 필요] 표시 |
