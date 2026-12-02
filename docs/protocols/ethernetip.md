@@ -1528,20 +1528,21 @@ while (rx_len >= 24) {
 [저장소] `eip_cm_forward_open()` 실제 순서 (`eip_cm.c:127-282`):
 
 ```
-1. len < 36(40)                   → 0x20 (ext 0)
-2. path size 넘침                  → 0x04
-3. 경로에 output 과 input 인스턴스가 모두 있나 → 아니면 0x05 (ext 0)
+1. len < 36(40), path 가 잘림     → 0x01 + ext 0x0205
+2. transport class/trigger 가 Class 1 cyclic 이 아님 → 0x01 + ext 0x0103
+3. 경로에 output 과 input 인스턴스가 모두 있나 → 아니면 0x01 + ext 0x0117
 4. O→T 크기 == asm, asm+2, asm+6(Run/Idle). T→O == asm 또는 asm+2 → 아니면 0x01 + ext 0x0109
 5. RPI 가 최소(`cfg.rpi_us`, 없으면 8000 µs) 미만 → 0x01 + 0x0112 (추가 상태에 최소 RPI). 수락이면 API 는 그 최소의 배수로 올림
 6. NCP Type 멀티캐스트/예약 → O→T 0x0123, T→O 0x0124
 7. triad 중복                      → 0x01 + ext 0x0100
 8. 이미 Exclusive Owner           → 0x01 + ext 0x0106
-9. 빈 슬롯 (최대 32)               → 없으면 연결 자원 부족
+9. 빈 슬롯 (최대 32)               → 없으면 0x01 + ext 0x0113
 10. 성공 응답의 O→T/T→O API 는 5번의 값 (요청 RPI 를 그대로 에코하지 않음)
 ```
 
-`class1_lifetime_dual.yaml` (`EIP-A-CM-003`) 은 둘째 Exclusive Owner Forward Open 이
-`cip_status` 1 이고, 첫 연결을 닫으면 Class 1 이 내려가는 동작을 고정한다. 두 연결이 같이 유지되지 않는다.
+실패의 general status 는 `cm_fail` 이 항상 `0x01` 이다. `class1_lifetime_dual.yaml`
+(`EIP-A-CM-003`) 은 둘째 Exclusive Owner Forward Open 이 `cip_status` 1 이고, 첫 연결을
+닫으면 Class 1 이 내려가는 동작을 고정한다. 두 연결이 같이 유지되지 않는다.
 NCP 의 Priority 와 Fixed/Variable 은 보지 않는다. RPI 최소보다 짧은 요청은
 `rpi_below_minimum.yaml` (`EIP-A-CM-005`) 가 `ext_status` `0x0112` 로 고정한다.
 
