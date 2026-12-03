@@ -20,7 +20,7 @@
 | 6 | `:2706`, 부록 D5 | FO 실패 general 이 `0x20`/`0x05`/`0x02` | `cm_fail` 은 general 을 늘 `0x01` 로 두고 triad·remaining path size 를 붙임 | `eip_cm.c` `cm_fail` |
 | 7 | `:2230` | Param1 링크 경로는 placeholder | #257 이후 Param1 은 `,,` (링크 없음) | `stacks/ethernetip/eds/FieldbusSensor.eds` |
 
-**기대값과 출처:** 각 줄의 "지금 코드" 칸. 검증 담당이 함수 이름으로 대조했다 (1·2·3·4·5 는 해당 함수·상수를 직접 확인, 6·7 은 #261 설명과 파일을 확인).
+**기대값과 출처:** 각 줄의 "지금 코드" 칸. 검증 담당이 함수 이름으로 대조했다 (1~6 은 해당 함수·상수를 직접 확인 — 6 은 `cm_fail` 의 `CIP_STATUS_CONN_FAILURE`, 7 은 #257 의 EDS).
 
 **수정 범위:** `docs/` 만 (`docs/protocols/ethernetip.md`). 코드·테스트·`tests/oracle/` 는 바꾸지 않는다.
 
