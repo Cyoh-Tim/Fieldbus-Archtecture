@@ -74,3 +74,4 @@
 | 2026-11-25 | PN DCP Get 후속 (11단계 제안 선별) | [20261125-pn-dcp-get-followups.md](20261125-pn-dcp-get-followups.md) | 142 (A20261125-1), 큐 68 비고 | #238 제안. CTT `dcp_get` 의 Identify 형식 Get 요청과 스택의 All selector 확장 (p-net 은 skip) 을 함께 정리 |
 | 2026-11-28 | 오라클 정정 (Modbus) | [20261128-oracle-mb-failed-write-race.md](20261128-oracle-mb-failed-write-race.md) | 없음 | #247 확인 요청. A20261004-4 오라클 테스트가 사이클 스레드와 경쟁해 부하 시 우연 통과(XPASS) — `START` 제거, 판정 그대로 |
 | 2026-11-29 | 보안 EIP·PN (일요일 감사, opus) | [20261129-security.md](20261129-security.md) | 143–145 (A20261129-1 ~ -3) | DCP Get/Set 멀티캐스트 목적지 수락 (서명 Set 재전송 포함), EIP poll 예산 0번 슬롯 고정으로 유휴 연결이 나머지를 굶김, PN RPC 출발지 0.0.0.0 소유자 검사 생략. HMAC 상수 시간 비교 확인 |
+| 2026-12-02 | PN 입문서 후속 (11단계 제안 선별) | [20261202-pn-primer-followups.md](20261202-pn-primer-followups.md) | 146–147 (A20261202-1, -2) | #254 제안. 입문서 낡은 서술 9곳 (문서), GSDML 의 DAP subslot 1·Port 0x8001 미장착으로 ModuleDiff NoSubmodule (opus 판단, 오라클 known_defect 2건) |
