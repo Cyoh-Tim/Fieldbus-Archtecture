@@ -214,7 +214,7 @@ steps:
 |--------|------|-----------|
 | `dcp_identify` | FrameID `0xFEFE` Identify.Req (멀티캐스트 `01:0E:CF:00:00:00`) | Identify.Res FrameID `0xFEFF`, NameOfStation |
 | `dcp_set` | FrameID `0xFEFD` Set.Req. `signed: true` 이면 option `0xF0` / sub `0x01` HMAC | `accept` 또는 `reject`, 변경된 `station_name` |
-| `rpc_connect` | CM Connect. `integrity: true` 이면 block type `0x0E01` | `ar: up` 또는 `rejected` |
+| `rpc_connect` | CM Connect. `integrity: true` 이면 block type `0x0E01`. `send_clock_factor` 또는 `reduction_ratio` 중 하나라도 있으면 입력 IOCR 를 추가하고, 빠진 쪽은 SCF 32 / RR 8. 둘 다 없으면 AR 만 | `ar: up` 또는 `rejected`. `expect.pniostatus` 가 있으면 응답 PNIOStatus 와 비교 |
 | `io_cycle` | AR 이후 RTC1 (비동기 cyclic). `count`, `cycle_ms`. IRT/CC-C 스텝 없음 | 프레임 개수, 주기 상한 (ms, soft) |
 | `soak` | `duration_s` 또는 `iterations`. 절대시각 (`TIMER_ABSTIME`) 대기. 소프트 late@1.5×cycle | unexpected = 0, AR drop = 0, max_late/max_missed (nightly 0) |
 | `rpc_release` | Phase 2 | AR down |

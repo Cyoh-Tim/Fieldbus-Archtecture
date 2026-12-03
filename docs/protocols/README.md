@@ -291,15 +291,15 @@ config.json ─┬─ protocol ──────────▶ registry 선택
 아래는 코드를 읽으며 확인한 사항이다. 프로토콜별 문서에도 해당 스택 관점의
 관찰이 따로 정리돼 있다.
 
-1. **`core/scheduler.c` 는 빌드되지만 호출되지 않는다.** 실제 사이클 루프는
-   `core/fb_api.c` 의 `run_cycle_loop` (739행)이며, 로직이 `scheduler_run`
-   ([`core/scheduler.c`](../../core/scheduler.c) 28행)과 사실상 중복이다.
-   [`../../CLAUDE.md`](../../CLAUDE.md) 는 스케줄러 회귀 판단 기준 파일로
-   `core/scheduler.c` 를 지목하므로, 문서와 실제 경로가 어긋나 있다.
-2. **사이클 초과 감지는 ms 단위 절삭이다.** `timespec_diff_ms` 가 ns 를
-   `/1000000` 으로 버리므로, 사이클 로그로는 0.1ms 수준의 지터를 볼 수 없고
-   `elapsed > cycle_ms` (정수 ms) 초과만 경고된다. 0.1ms 지터 수치는 CTT 쪽
-   측정(`tools/ctt/cycle_clock.c`)에 의존한다.
+1. **사이클 루프는 `core/fb_api.c` 의 `run_cycle_loop` 하나다 (T6, #224).**
+   `core/scheduler.c` 는 없다. [`../../CLAUDE.md`](../../CLAUDE.md) 도 스케줄러
+   회귀 기준으로 이 함수를 적는다.
+2. **사이클 시간은 µs 로 잰다 (T7, #227).** `run_cycle_loop` 는
+   `timespec_diff_us` 로 깨어남·경과를 재고, 마감을 놓치면 사이클마다
+   `LOG_WARN("fb_api", "사이클 마감 놓침: wake=…us elapsed=…us > cycle=…us")`
+   를 남긴다. 지터 초과는 1초 창으로 모아, 초과가 있을 때만
+   `LOG_WARN("fb_api", "지터 요약: 최근 1초 …회 > …us, 최대 …us")` 한 줄이다
+   (`note_jitter_window`). CTT soak 의 절대시각 대기는 `tools/ctt/cycle_clock.c`.
 3. **주기 송신의 시간 해상도 = `cycle_ms`.** PROFINET RT 송신
    (`pn_rt_send_if_due`, [`stacks/profinet/src/pn_rt.c`](../../stacks/profinet/src/pn_rt.c) 93행)과
    EtherNet/IP Class 1 생산(`eip_io_produce`,
@@ -319,30 +319,21 @@ config.json ─┬─ protocol ──────────▶ registry 선택
    `slmp_poll_cycle`, [`adapters/slmp/slmp_adapter.c`](../../adapters/slmp/slmp_adapter.c) 699행).
    상대가 응답하지 않으면 `타임아웃(200ms / 1000ms) × 포인트 수` 동안 사이클이
    밀리고, 그동안 앱의 `fb_read_*`/`fb_write_*` 도 mutex 에서 대기한다.
-6. **코어가 포인트 메타데이터 일부를 해석한다.** `parse_points_meta`
-   ([`core/fb_api.c`](../../core/fb_api.c) 299행)가 `data_type`/`access`/`length`/
-   `scale`/`offset` 을 읽어 앱 API 타입을 정한다. [`../../CLAUDE.md`](../../CLAUDE.md)
-   의 "코어는 points 를 해석하지 않는다" 원칙, [`../design.md`](../design.md) 3.2 의
-   "스케일은 코어 값 변환 레이어", `include/fb_api.h` · [`../app_api.md`](../app_api.md)
-   의 "scale/offset 은 어댑터가 적용" 세 문서의 설명이 서로 다르다. 주소(`address`)
-   는 코어가 보지 않으므로 핵심 원칙은 지켜지지만, 문서 정합성은 맞출 필요가 있다.
-7. **`core/config_loader.c` 의 소소한 규칙 위반.** 오류를 `fprintf(stderr, …)`
-   로 직접 출력한다 (CLAUDE.md: `LOG_ERROR`/`LOG_WARN` 사용). 또 `#define
-   _POSIX_C_SOURCE` 가 첫 `#include` 뒤(3행)에 있어, `strdup` 등의 선언 노출이
-   컴파일러/libc 설정에 따라 달라질 수 있다.
-8. **EtherNet/IP 숫자 포인트가 빅 엔디안으로 Assembly 에 들어간다.** 코어의
-   `encode_numeric` ([`core/fb_api.c`](../../core/fb_api.c) 601행)은 숫자를 항상
-   빅 엔디안으로 만들고, EtherNet/IP 어댑터는 이를 변환 없이 Assembly 에 복사한다.
-   CIP 의 `UINT`/`DINT`/`REAL` 은 리틀 엔디안이므로 스캐너는 바이트가 뒤집힌 값을
-   본다. 재현: `config/example.ethernetip.json` 의 `status_word`(uint16)에
-   `fb_write_u32(300)` → Assembly 바이트 `01 2C` → 스캐너가 읽는 UINT = 11265.
-   (PROFINET IO 데이터는 빅 엔디안이 관례라 PN 쪽은 해당 없음.)
-9. **EtherNet/IP·PROFINET 포인트에 `scale`/`offset` 을 주면 값이 깨진다.** 코어는
-   `scale≠1` 이면 "어댑터가 스케일을 적용한다"고 가정하고 float32 4바이트를 만들지만,
-   스케일 적용은 Modbus/SLMP 어댑터에만 구현돼 있다. EIP/PN 어댑터는 이 4바이트를
-   포인트 `length` 로 잘라 쓴다. 재현: 위 포인트에 `"scale": 0.1` 추가 후
-   `fb_write_u32(300)` → float32 `43 96 00 00` 의 앞 2바이트 `43 96` 이 기록됨
-   (기대값은 원시값 3000).
+6. **포인트 메타와 스케일 책임은 맞춰져 있다 (T0, #228).** `parse_points_meta`
+   ([`core/fb_api.c`](../../core/fb_api.c))가 `data_type`/`access`/`length`/
+   `scale`/`offset` 을 읽어 앱 API 타입을 정하지만, 스케일과 wire 바이트 순서는
+   적용하지 않는다. [`../../CLAUDE.md`](../../CLAUDE.md), [`../design.md`](../design.md),
+   `include/fb_api.h`, [`../app_api.md`](../app_api.md) 가 같은 문장으로 적는다.
+   주소(`address`)는 코어가 보지 않는다.
+7. **`core/config_loader.c` 는 `LOG_ERROR` 를 쓴다 (T8).** `fprintf(stderr, …)`
+   직접 출력은 없다. `#define _POSIX_C_SOURCE 200809L` 은 파일 첫 줄이다.
+8. **EtherNet/IP 숫자 포인트는 CIP 리틀 엔디안으로 나간다 (T1).** 앱 경계는
+   canonical big-endian 이고, 어댑터가 폭 2/4/8 을 뒤집는다
+   (`adapters/ethernetip/ethernetip_adapter.c` 의 `canon_to_wire` /
+   `eip_swap_elems`). PROFINET IO 데이터는 빅 엔디안이 관례라 그 변환이 없다.
+9. **EtherNet/IP·PROFINET 도 `scale`/`offset` 을 적용한다 (T2).** 스케일이 걸린
+   숫자 포인트는 공학값을 float32(BE)로 주고받고, 어댑터가 raw 로 환산해 wire 에
+   쓴다 (`ethernetip_adapter.c`, `adapters/profinet/profinet_adapter.c`).
 
 ---
 

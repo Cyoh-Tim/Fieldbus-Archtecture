@@ -131,7 +131,7 @@ EtherNet/IP actions (mock `eip_cfg_t.mock`; no NIC):
 
 Timed `soak` loops (MB/SLMP/EIP/PN nightly and `soak_short`) wait with
 `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` (`tools/ctt/cycle_clock.c`),
-same idea as `core/scheduler.c`. Relative `nanosleep(cycle_ms)` is not used
+same idea as `core/fb_api.c` `run_cycle_loop`. Relative `nanosleep(cycle_ms)` is not used
 on that path — it accumulated work time and kernel slack. Soft bound on a
 normal kernel: **not PREEMPT_RT**, not IRT / CC-C, not a µs certification claim.
 Nightly YAML `max_late: 0` / `max_missed: 0` means inter-arrival stays

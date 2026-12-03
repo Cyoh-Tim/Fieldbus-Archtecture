@@ -123,7 +123,7 @@ void eip_io_produce(eip_stack_t *s)
 
 ## 4. 실시간성 (PROFINET과 같은 주의)
 
-이 데몬의 스케줄러는 **약 8ms**마다 `poll_cycle`을 호출합니다 (`core/scheduler.c`).
+이 데몬의 스케줄러는 **약 8ms**마다 `poll_cycle`을 호출합니다 (`core/fb_api.c` 의 `run_cycle_loop`).
 에이징 테스트에서 최대 지연 편차 약 0.1ms — **밀리초급 RT**이지, IRT/마이크로초 동기화는 목표 밖입니다.
 
 EtherNet/IP 스택이 지키는 규칙:

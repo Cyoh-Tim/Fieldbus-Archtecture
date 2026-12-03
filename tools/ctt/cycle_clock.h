@@ -7,7 +7,7 @@
 /*
  * Absolute-time cycle wait for CTT soak / cyclic loops.
  * CLOCK_MONOTONIC + clock_nanosleep(TIMER_ABSTIME) — same idea as
- * core/scheduler.c. Soft budget on a normal kernel; not PREEMPT_RT / IRT.
+ * core/fb_api.c run_cycle_loop. Soft budget on a normal kernel; not PREEMPT_RT / IRT.
  */
 typedef struct ctt_cycle_clock {
     struct timespec next;

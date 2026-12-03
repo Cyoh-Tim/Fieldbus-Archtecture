@@ -76,7 +76,8 @@ protocol: ethernetip
 | EIP-A-ID-001 | `identity_get.yaml` | catalog | pass | Identity Get_Attribute_Single | ID only |
 | EIP-A-CM-001 | `assembly_fo_io.yaml` | CM | pass | Assembly + FO + Class 1 IO | ID only (단축) |
 | EIP-A-CM-002 | `class1_lifetime.yaml` | **lifetime** | pass | FO lifetime + Close | wave 1 FO→IO→Close→re-Open |
-| EIP-A-CM-003 | `class1_lifetime_dual.yaml` | **lifetime** | pass | two Class1 conns | **wave 2** FO A+B, Close A, B stays |
+| EIP-A-CM-003 | `class1_lifetime_dual.yaml` | **lifetime** | pass | second EO rejected | **wave 2** FO A up, FO B `cip_status` 1 (소유권 충돌), Close A → Class 1 down |
+| EIP-A-CM-005 | `rpi_below_minimum.yaml` | CM | pass | RPI below minimum | 장치 `rpi_us` 8000, 요청 500 → `cip_status` 1, `ext_status` `0x0112`, class1 down |
 | EIP-A-CM-004 | `large_forward_open.yaml` | CM | pass | Large Forward Open (`0x5B`) | **wave 3** DUT 경로 고정 |
 | EIP-A-CYC-001 | `class1_watchdog.yaml` | cyclic | pass | Class 1 watchdog + RT stats | ID only |
 | EIP-A-CYC-002 | `class1_cyclic_metrics.yaml` | **cyclic** | pass | Class1 metrics | wave 1 48 cycles, late/missed/jitter vs `rpi_us`/`cycle_us` |
@@ -102,7 +103,7 @@ Wave 1 이 메운 갭:
 
 Wave 2 (PN fill 과 같은 기둥, cheap YAML):
 
-- 두 Class1 연결 lifetime (`EIP-A-CM-003`)
+- 둘째 Exclusive Owner 거절 (`EIP-A-CM-003`)
 - 4 ms Class1 메트릭 (`EIP-A-CYC-003`)
 
 Wave 3 (DUT 가 이미 하던 경로를 YAML 로 잠금):
@@ -114,7 +115,7 @@ Wave 3 (DUT 가 이미 하던 경로를 YAML 로 잠금):
 
 | 주제 | 상태 |
 |------|------|
-| Encapsulation ListInterfaces | **DUT not implemented** (default 은 unsupported status). gap |
+| Encapsulation ListInterfaces | 스택은 status 0 · 아이템 0개. CTT YAML 없음 = gap |
 | Originator UCMM tag R/W | Adapter DUT 경로. 시나리오 없음 = 미커버 |
 | Ethernet Link / Port objects | DUT 객체는 있음. CTT YAML 없음 = gap |
 | 자체 보안 프로파일 TLS-PSK port 2221 | 스택은 있으나 CTT mock 미연결. ODVA CIP Security 아님. gap |
@@ -124,7 +125,7 @@ Wave 3 (DUT 가 이미 하던 경로를 YAML 로 잠금):
 
 | ID / 라벨 | 커버 | 이유 |
 |-----------|------|------|
-| ListInterfaces YAML | **gap** | DUT 미구현. ListServices 는 `EIP-A-ENC-003`. 가짜 pass 금지 |
+| ListInterfaces YAML | **gap** | 스택은 빈 목록(status 0). 시나리오 없음. ListServices 는 `EIP-A-ENC-003`. 가짜 pass 금지 |
 | Originator tag R/W | **gap** | Adapter DUT 가 아님 |
 | 자체 보안 프로파일 TLS-PSK mock | **gap** | DUT-not-wired-to-CTT. ODVA CIP Security 아님 |
 | Ethernet Link / Port CTT | **gap** | 객체만 있고 시나리오 없음 |
