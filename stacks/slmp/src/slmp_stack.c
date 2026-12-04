@@ -47,6 +47,7 @@ struct slmp_stack {
     slmp_dev_slot_t maps[SLMP_DEV_MAP_MAX];
     int map_count;
     char last_error[128];
+    int client_cache_warned; /* one LOG_WARN per stack for a map miss */
 };
 
 typedef struct {
@@ -330,9 +331,9 @@ int slmp_stack_connected(const slmp_stack_t *s)
  * A word-unit head on the server simulator is that bit number: M16 is
  * M16..M31, and bit0 of the returned word is M16 (slmp.md 4.5, 8.6). The
  * span is head .. head+16*quantity-1, so a head that is not a multiple of
- * 16 straddles two storage words. The client cache still stores the same
- * head it put on the wire as a word slot (appendix D-5: that cache is
- * self-consistent; refusing heads past the slot is A20261011-3). */
+ * 16 straddles two storage words. The client cache still stores that head
+ * as a word slot (appendix D-5). Client batch read/write still tries the
+ * cache, but a map miss does not change the remote result (A20261011-3). */
 static int server_bit_word_span(const slmp_dev_slot_t *slot, uint32_t head,
                                 uint16_t quantity)
 {
@@ -878,6 +879,22 @@ static int client_transact(slmp_stack_t *s, const uint8_t *req, size_t req_len,
     return 0;
 }
 
+/* The local map is a simulator/cache limit, not the PLC device range.
+ * Log the first miss on this stack and leave the caller's result alone. */
+static void warn_client_cache(slmp_stack_t *s, const char *op, int err,
+                              const slmp_range_t *range)
+{
+    if (s->client_cache_warned) {
+        return;
+    }
+    s->client_cache_warned = 1;
+    LOG_WARN("slmp",
+             "client %s cache update failed (%d) dev=0x%02X head=%u qty=%u; "
+             "remote result unchanged",
+             op, err, range->addr.device_code, range->addr.head,
+             range->quantity);
+}
+
 static void wire_words_to_be(const uint8_t *le_words, uint16_t quantity,
                              uint8_t *be_out)
 {
@@ -958,8 +975,12 @@ int slmp_stack_client_batch_read(slmp_stack_t *s, const slmp_range_t *range,
             unpack_bit_nibbles(data, range->quantity, raw_out);
         }
         *raw_len = range->quantity;
-        slmp_stack_write_bits(s, range->addr.device_code, range->addr.head,
-                              raw_out, range->quantity);
+        int cache_rc = slmp_stack_write_bits(s, range->addr.device_code,
+                                             range->addr.head, raw_out,
+                                             range->quantity);
+        if (cache_rc != 0) {
+            warn_client_cache(s, "batch_read", cache_rc, range);
+        }
         return 0;
     }
     size_t need = (size_t)range->quantity * 2u;
@@ -973,8 +994,11 @@ int slmp_stack_client_batch_read(slmp_stack_t *s, const slmp_range_t *range,
         wire_words_to_be(data, range->quantity, raw_out);
     }
     *raw_len = need;
-    slmp_stack_write_bytes(s, range->addr.device_code, range->addr.head, raw_out,
-                           need);
+    int cache_rc = slmp_stack_write_bytes(s, range->addr.device_code,
+                                          range->addr.head, raw_out, need);
+    if (cache_rc != 0) {
+        warn_client_cache(s, "batch_read", cache_rc, range);
+    }
     return 0;
 }
 
@@ -984,26 +1008,29 @@ int slmp_stack_client_batch_write(slmp_stack_t *s, const slmp_range_t *range,
     if (!s || !range || !raw) {
         return -EINVAL;
     }
-    /* Always update local cache */
+    /* Update the local cache when it can hold the address. A client still
+     * sends the remote request when the cache cannot (A20261011-3). A server
+     * stack has no remote peer: the cache result is the result. */
+    int cache_rc;
     if (range->addr.unit == SLMP_ACCESS_BIT) {
-        int rc = slmp_stack_write_bits(s, range->addr.device_code,
-                                       range->addr.head, raw, range->quantity);
-        if (rc != 0) {
-            return rc;
-        }
+        cache_rc = slmp_stack_write_bits(s, range->addr.device_code,
+                                         range->addr.head, raw, range->quantity);
     } else {
         size_t need = (size_t)range->quantity * 2u;
         if (raw_len < need) {
             return -EINVAL;
         }
-        int rc = slmp_stack_write_bytes(s, range->addr.device_code,
-                                        range->addr.head, raw, need);
-        if (rc != 0) {
-            return rc;
-        }
+        cache_rc = slmp_stack_write_bytes(s, range->addr.device_code,
+                                          range->addr.head, raw, need);
     }
     if (s->cfg.role != SLMP_ROLE_CLIENT) {
-        return 0;
+        return cache_rc;
+    }
+    if (cache_rc == -EINVAL) {
+        return cache_rc;
+    }
+    if (cache_rc != 0) {
+        warn_client_cache(s, "batch_write", cache_rc, range);
     }
 
     uint8_t req[SLMP_FRAME_MAX];

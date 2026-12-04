@@ -453,7 +453,6 @@ def test_client_head_above_24bit_rejected():
     assert line[2] != "0", f"3바이트 범위 밖 선두 번호를 잘라 보냄: {line}"
 
 
-@known_defect("A20261011-3", "클라이언트 batch_write 가 로컬 맵(워드 4096·비트 8192, 비트 디바이스 워드 단위 512) 밖 주소면 -ERANGE 로 PLC 에 보내지도 않는다")
 @pytest.mark.parametrize(
     "args,expect_write",
     [
