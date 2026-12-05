@@ -313,6 +313,12 @@ if(ENABLE_MB_TESTS)
         add_executable(mb_seeded_server tests/mb_seeded_server.c)
         target_include_directories(mb_seeded_server PRIVATE stacks/modbus/include include core)
         target_link_libraries(mb_seeded_server PRIVATE mb_stack)
+
+        # A20261008-2 times fb_start. Item tests link only mb_stack, so this
+        # target is registered here (fieldbus = core + adapter).
+        add_executable(test_mb_t_a20261008_2_timing
+            tests/test_mb_t_a20261008_2_timing.c)
+        target_link_libraries(test_mb_t_a20261008_2_timing PRIVATE fieldbus)
     endif()
 endif()
 
@@ -396,6 +402,10 @@ if(ENABLE_MB_TESTS)
     add_test(NAME test_mb_stack COMMAND test_mb_stack)
     if(BUILD_DAEMON)
         add_test(NAME test_mb_adapter COMMAND test_mb_adapter)
+        add_test(NAME test_mb_t_a20261008_2_timing
+            COMMAND test_mb_t_a20261008_2_timing)
+        set_tests_properties(test_mb_t_a20261008_2_timing PROPERTIES
+            LABELS "timing" TIMEOUT 30)
     endif()
 endif()
 
@@ -501,7 +511,11 @@ if(ENABLE_EIP_TESTS)
     fb_add_item_tests(eip eip_stack stacks/ethernetip/include)
 endif()
 if(ENABLE_MB_TESTS)
-    fb_add_item_tests(mb mb_stack stacks/modbus/include)
+    # test_mb_t_a20261008_2_timing links fieldbus (fb_start). The item-test
+    # rule would build it against mb_stack only, so it is excluded here and
+    # registered above when BUILD_DAEMON=ON.
+    fb_add_item_tests(mb mb_stack stacks/modbus/include
+                      EXCLUDE test_mb_t_a20261008_2_timing)
 endif()
 if(ENABLE_SLMP_TESTS)
     fb_add_item_tests(slmp slmp_stack stacks/slmp/include EXCLUDE test_slmp_t10_3 test_slmp_t10_4

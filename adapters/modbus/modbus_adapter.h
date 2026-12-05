@@ -8,7 +8,8 @@
  *
  * protocol_params:
  *   role, ip|bind_ip|host, port, unit_id, unit_id_any,
- *   client_timeout_ms, max_clients, n_holding, n_input, n_coil, n_discrete
+ *   client_timeout_ms, max_clients, idle_timeout_ms, max_conn_per_ip,
+ *   poll_interval_ms (client, optional), n_holding, n_input, n_coil, n_discrete
  *
  * point:
  *   data_type (uint8..float64, bool, string, raw, bcd16/32 + 별칭)

@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -1354,6 +1355,119 @@ int mb_stack_client_write_bits(mb_stack_t *s, uint16_t addr, const uint8_t *src,
         }
     }
     return 0;
+}
+
+int mb_stack_client_backoff_ms(const mb_stack_t *s)
+{
+    uint64_t now;
+    uint64_t left;
+    uint64_t ms;
+    if (!s || s->cfg.role != MB_ROLE_CLIENT) {
+        return 0;
+    }
+    /* A live socket may still carry an old deadline until the next
+     * successful ADU clears it. Reconnect is not what is waiting. */
+    if (s->connected && s->client_fd >= 0) {
+        return 0;
+    }
+    if (s->reconnect_not_before_ns == 0) {
+        return 0;
+    }
+    now = mb_now_ns();
+    if (now >= s->reconnect_not_before_ns) {
+        return 0;
+    }
+    left = s->reconnect_not_before_ns - now;
+    ms = (left + 999999ull) / 1000000ull;
+    if (ms < 1ull) {
+        ms = 1ull;
+    }
+    if (ms > (uint64_t)INT_MAX) {
+        ms = (uint64_t)INT_MAX;
+    }
+    return (int)ms;
+}
+
+/* Milliseconds until deadline. 0 only when now is already strictly past it.
+ * Idle close uses now - last > idle_ns, so waking on an equal timestamp
+ * would poll_cycle and then wait_fds again with timeout 0. */
+static int mb_timeout_from_deadline(uint64_t now, uint64_t deadline)
+{
+    uint64_t ms;
+    if (now > deadline) {
+        return 0;
+    }
+    ms = (deadline - now + 999999ull) / 1000000ull;
+    if (ms < 1ull) {
+        ms = 1ull;
+    }
+    if (ms > (uint64_t)INT_MAX) {
+        ms = (uint64_t)INT_MAX;
+    }
+    return (int)ms;
+}
+
+int mb_stack_wait_fds(mb_stack_t *s, struct pollfd *fds, int cap,
+                      int *timeout_ms)
+{
+    int n = 0;
+    int masters = 0;
+    int have_deadline = 0;
+    uint64_t now;
+    uint64_t soonest = 0;
+    uint64_t idle_ns;
+    if (!s || !timeout_ms) {
+        return -EINVAL;
+    }
+    if (s->cfg.role != MB_ROLE_SERVER || s->listen_fd < 0) {
+        return -1;
+    }
+    if (!fds || cap < 1) {
+        return -1;
+    }
+    *timeout_ms = -1;
+    fds[n].fd = s->listen_fd;
+    fds[n].events = POLLIN;
+    fds[n].revents = 0;
+    n++;
+    now = mb_now_ns();
+    idle_ns = (uint64_t)s->cfg.idle_timeout_ms * 1000000ull;
+    for (int i = 0; i < MB_CLIENTS_MAX; i++) {
+        struct mb_client *c = &s->clients[i];
+        uint64_t deadline;
+        if (c->fd < 0) {
+            continue;
+        }
+        masters++;
+        if (n < cap) {
+            fds[n].fd = c->fd;
+            fds[n].events = POLLIN;
+            /* T9-8: a short send stays queued until the socket can take it.
+             * POLLIN alone would wait until the next request or idle drop. */
+            if (c->tx_len > c->tx_off) {
+                fds[n].events = (short)(fds[n].events | POLLOUT);
+            }
+            fds[n].revents = 0;
+            n++;
+        } else {
+            LOG_WARN("modbus-stack", "wait_fds cap %d drops master fd", cap);
+        }
+        if (c->last_rx_ns != 0 && idle_ns > 0) {
+            deadline = c->last_rx_ns + idle_ns;
+            if (!have_deadline || deadline < soonest) {
+                soonest = deadline;
+                have_deadline = 1;
+            }
+        }
+    }
+    if (masters == 0) {
+        *timeout_ms = -1;
+    } else if (!have_deadline) {
+        *timeout_ms = s->cfg.idle_timeout_ms;
+    } else {
+        *timeout_ms = mb_timeout_from_deadline(now, soonest);
+    }
+    return n;
 }
 
 void mb_stack_poll(mb_stack_t *s)

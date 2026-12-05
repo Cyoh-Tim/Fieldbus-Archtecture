@@ -227,7 +227,10 @@ PROFINET과 같이:
 | `idle_timeout_ms` | 유휴 TCP 마스터 해제. 기본 60000. `0` 도 기본값 |
 | `max_conn_per_ip` | 소스 IPv4 당 연결 상한. 기본 4. `0` 도 기본값 |
 | `client_timeout_ms` | client 역할의 응답 대기와 connect 대기. 둘 다 이 값(기본 200 ms). `mb_stack_create` 가 0 이하를 200 으로 바꿈 |
+| `poll_interval_ms` | client 전용, 선택. 읽기 폴링 주기(ms). 설정하면 `wait_fds` 가 fd 0개와 다음 읽기까지 남은 시간을 반환하고, `poll_cycle` 은 그 시각에만 전 포인트를 읽는다. 재연결 백오프가 더 길면 그 시각까지 같은 타이머로 기다린다. 생략(또는 0 이하)이면 `wait_fds` 가 -1 을 반환해 기존처럼 `cycle_ms` 마다 읽는다. 쓰기는 이 주기와 무관하게 `write_point` 에서 즉시 전송한다 |
 | `n_holding` 등 | 맵 크기 (생략 시 넉넉한 기본값) |
+
+서버는 `cycle_ms` 를 쓰지 않는다. `wait_fds` 가 listen fd 와 접속한 마스터 fd 를 넘기고, 요청이 도착하면 바로 응답한다. 마스터가 있으면 `*timeout_ms` 는 가장 이른 `idle_timeout_ms` 까지 남은 시간이고, 마스터가 없으면 -1 이다.
 
 참고: 최상위 `device.role` 은 문서/공통 스키마용이고, 어댑터가 실제로 읽는 값은
 `protocol_params.role` 이다 (코어가 protocol_params만 넘기기 때문).
@@ -294,10 +297,11 @@ adapters/modbus/
 4. 스케줄러가 `poll_cycle` (서버: 요청 처리 / 클라이언트: 원격 폴링)
 5. 앱/`read_point`·`write_point` → 로컬 맵 (± 변환)
 
-> **구동 모델 방향**: Modbus 는 요청-응답형이라 사이클 개념이 없다. 현재 구현은
-> `cycle_ms` 마다 `poll_cycle` 로 요청을 확인하지만, 이는 지양한다. 서버는 소켓
-> 이벤트로 즉시 응답하고, 클라이언트는 쓰기 즉시 전송 + 필요한 주기의 읽기 폴링으로
-> 옮겨간다. 근거와 인터페이스(`wait_fds`)는 `docs/design.md` 1장 5항.
+> **구동 모델**: Modbus 는 요청-응답형이라 사이클 개념이 없다. 서버는 `cycle_ms` 를
+> 쓰지 않고, listen fd 와 접속한 마스터 fd 의 소켓 이벤트로 즉시 응답한다.
+> 클라이언트는 쓰기를 즉시 전송하고, 읽기는 `poll_interval_ms` 가 있으면 그 주기만,
+> 없으면 기존 설정 호환으로 `cycle_ms` 마다 한다. 근거와 인터페이스(`wait_fds`)는
+> `docs/design.md` 1장 5항.
 
 ---
 

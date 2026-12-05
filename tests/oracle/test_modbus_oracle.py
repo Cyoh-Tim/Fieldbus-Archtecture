@@ -791,7 +791,6 @@ def test_adapter_scaled_32bit_write(mb_app_factory, data_type):
 # Modbus 는 요청-응답형이라 사이클이 없다. 서버 응답 지연은 cycle_ms 와 무관해야 한다.
 # 판정: pymodbus 가 잰 왕복 시간. cycle_ms 를 일부러 크게(1000) 잡아, 사이클에 묶여 있으면
 # 요청마다 최대 1초를 기다리게 한다. 루프백 왕복은 ms 미만이므로 100ms 는 넉넉한 상한이다.
-@known_defect("A20261008-2", "서버가 cycle_ms 마다만 요청을 확인한다 (cycle_ms=1000 이면 응답이 최대 ~1초 늦음). 요청-응답형은 도착 즉시 응답해야 한다")
 def test_server_response_does_not_wait_for_cycle(mb_app_factory):
     app = mb_app_factory([holding_point("v", 0)], cycle_ms=1000)
     c = ModbusTcpClient("127.0.0.1", port=app.port, timeout=3, retries=0)
