@@ -22,6 +22,20 @@ typedef struct {
  *   2. 아래 테이블에 한 줄 추가
  * 코어의 다른 파일은 수정하지 않는다.
  */
+static const char *g_test_protocol;
+static adapter_ctor_fn g_test_ctor;
+
+void adapter_registry_test_set(const char *protocol_name, adapter_ctor_fn ctor)
+{
+    if (!protocol_name || !protocol_name[0] || !ctor) {
+        g_test_protocol = NULL;
+        g_test_ctor = NULL;
+        return;
+    }
+    g_test_protocol = protocol_name;
+    g_test_ctor = ctor;
+}
+
 static const registry_entry_t k_registry[] = {
     {"modbus_tcp", modbus_adapter_create},
     {"slmp", slmp_adapter_create},
@@ -40,6 +54,10 @@ adapter_ctor_fn adapter_registry_lookup(const char *protocol_name)
         if (strcmp(k_registry[i].protocol_name, protocol_name) == 0) {
             return k_registry[i].ctor;
         }
+    }
+    if (g_test_protocol && g_test_ctor &&
+        strcmp(g_test_protocol, protocol_name) == 0) {
+        return g_test_ctor;
     }
     return NULL;
 }

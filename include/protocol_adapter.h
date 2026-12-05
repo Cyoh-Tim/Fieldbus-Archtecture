@@ -1,6 +1,7 @@
 #ifndef PROTOCOL_ADAPTER_H
 #define PROTOCOL_ADAPTER_H
 
+#include <poll.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -37,8 +38,22 @@ struct protocol_adapter {
     int (*connect)(protocol_adapter_t *self);
     void (*disconnect)(protocol_adapter_t *self);
 
-    /* 스케줄러가 cycle_ms 주기로 호출. 어댑터 내부에서 폴링/송수신 수행 */
+    /* 어댑터 내부 폴링/송수신. 호출 시점은 아래 wait_fds 구현 여부로 정해진다. */
     void (*poll_cycle)(protocol_adapter_t *self);
+
+    /*
+     * (선택) 이벤트 구동. 요청-응답형 프로토콜(Modbus 서버 등)은 주기가 없으므로
+     * 고정 cycle_ms 로 깨어날 필요 없이, 소켓에 데이터가 올 때 바로 처리한다.
+     *
+     * 어댑터가 기다릴 fd 를 fds[0..cap) 에 채우고 개수를 반환한다. *timeout_ms 에는
+     * fd 이벤트가 없어도 poll_cycle 을 불러야 하는 시간(ms, 유휴 연결 정리 등)을,
+     * 필요 없으면 -1 을 넣는다. 코어는 poll() 이 깨면 poll_cycle 을 호출한다.
+     *
+     * NULL 이거나 음수를 반환하면 코어는 cycle_ms 고정 주기로 poll_cycle 을 부른다
+     * (EtherNet/IP·PROFINET 의 주기 I/O, Modbus 클라이언트의 폴링 등).
+     */
+    int (*wait_fds)(protocol_adapter_t *self, struct pollfd *fds, int cap,
+                    int *timeout_ms);
 
     int (*read_point)(protocol_adapter_t *self, const char *point_name,
                        point_value_t *out);

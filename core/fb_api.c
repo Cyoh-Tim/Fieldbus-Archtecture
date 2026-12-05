@@ -1,14 +1,17 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include "fb_api.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <cJSON.h>
 
@@ -20,6 +23,9 @@
 #define FB_MAX_POINTS 256
 #define FB_WIRE_CAP 1024
 #define FB_PATH_MAX 4096
+#define FB_WAIT_FDS_MAX 32
+/* fb_run(stop_flag) 이벤트 모드에서 stop_flag 를 확인하는 최대 간격 */
+#define FB_RUN_STOP_CHECK_MS 100
 
 typedef enum {
     FB_KIND_BOOL = 0,
@@ -62,7 +68,13 @@ struct fb_runtime {
     int have_session;
     int thread_on;
     pthread_t thread;
-    volatile int thread_stop;
+    _Atomic int thread_stop; /* 사이클 스레드가 락 없이 읽음 */
+    int wake_fd[2]; /* 이벤트 대기 중인 사이클 스레드 깨우기 (stop/reload) */
+    /* reload 동안 사이클 스레드를 poll() 밖에 붙잡아 둔다. poll() 중인 fd 는
+     * close 해도 커널이 소켓을 놓지 않아 같은 포트 재bind 가 실패하기 때문. */
+    pthread_cond_t cv;
+    int in_wait; /* 사이클 스레드가 어댑터 fd 로 poll() 중 */
+    int paused;  /* reload 진행 중 — 새 대기 진입 금지 */
     char last_error[FB_ERROR_MSG_MAX];
     char config_path[FB_PATH_MAX];
     /* 사이클 루프가 누적. fb_health 가 reserved[] 로 복사한다. */
@@ -862,6 +874,98 @@ static int poll_locked(fb_runtime_t *rt)
     return FB_OK;
 }
 
+static void wake_cycle_thread(fb_runtime_t *rt)
+{
+    if (rt->wake_fd[1] >= 0) {
+        char c = 1;
+        (void)!write(rt->wake_fd[1], &c, 1);
+    }
+}
+
+static void drain_wake(fb_runtime_t *rt)
+{
+    char buf[64];
+    while (read(rt->wake_fd[0], buf, sizeof(buf)) > 0) {
+    }
+}
+
+/*
+ * 이벤트 모드 한 번: 어댑터가 준 fd + 깨우기 파이프를 poll() 로 기다렸다가
+ * poll_cycle 을 부른다. 어댑터가 이벤트 모드를 쓰지 않으면 1 을 반환해
+ * 호출자가 고정 주기 모드로 처리하게 한다.
+ */
+static int event_step(fb_runtime_t *rt, volatile int *stop_flag)
+{
+    struct pollfd fds[1 + FB_WAIT_FDS_MAX];
+    int timeout_ms = -1;
+    int nfd = -1;
+    pthread_mutex_lock(&rt->mu);
+    while (rt->paused && !rt->thread_stop) {
+        pthread_cond_wait(&rt->cv, &rt->mu);
+    }
+    protocol_adapter_t *a = rt->session.adapter;
+    if (a && a->wait_fds) {
+        nfd = a->wait_fds(a, fds + 1, FB_WAIT_FDS_MAX, &timeout_ms);
+    }
+    if (nfd >= 0) {
+        rt->in_wait = 1;
+    }
+    pthread_mutex_unlock(&rt->mu);
+    if (nfd < 0) {
+        return 1;
+    }
+    if (nfd > FB_WAIT_FDS_MAX) {
+        nfd = FB_WAIT_FDS_MAX;
+    }
+    fds[0].fd = rt->wake_fd[0];
+    fds[0].events = POLLIN;
+    fds[0].revents = 0;
+    if (stop_flag &&
+        (timeout_ms < 0 || timeout_ms > FB_RUN_STOP_CHECK_MS)) {
+        timeout_ms = FB_RUN_STOP_CHECK_MS;
+    }
+    int rc = poll(fds, (nfds_t)(nfd + 1), timeout_ms);
+    int perr = errno;
+    pthread_mutex_lock(&rt->mu);
+    rt->in_wait = 0;
+    pthread_cond_broadcast(&rt->cv);
+    pthread_mutex_unlock(&rt->mu);
+    if (rc < 0 && perr != EINTR) {
+        errno = perr;
+        LOG_ERROR("fb_api", "poll 실패: %s", strerror(errno));
+        struct timespec ts = {0, 10 * 1000000L};
+        nanosleep(&ts, NULL);
+        return 0;
+    }
+    if (fds[0].revents) {
+        drain_wake(rt);
+    }
+    if ((stop_flag && *stop_flag) || rt->thread_stop) {
+        return 0;
+    }
+    pthread_mutex_lock(&rt->mu);
+    int prc = poll_locked(rt);
+    pthread_mutex_unlock(&rt->mu);
+    return prc == FB_OK ? 0 : prc;
+}
+
+/* rt->mu 를 잡은 상태에서 호출. 사이클 스레드가 poll() 에서 나올 때까지 기다리고
+ * 다시 들어가지 못하게 한다. */
+static void quiesce_locked(fb_runtime_t *rt)
+{
+    rt->paused = 1;
+    while (rt->in_wait) {
+        wake_cycle_thread(rt);
+        pthread_cond_wait(&rt->cv, &rt->mu);
+    }
+}
+
+static void resume_locked(fb_runtime_t *rt)
+{
+    rt->paused = 0;
+    pthread_cond_broadcast(&rt->cv);
+}
+
 static int run_cycle_loop(fb_runtime_t *rt, volatile int *stop_flag)
 {
     struct timespec next;
@@ -870,6 +974,18 @@ static int run_cycle_loop(fb_runtime_t *rt, volatile int *stop_flag)
         if ((stop_flag && *stop_flag) || rt->thread_stop) {
             break;
         }
+        /* 요청-응답형 어댑터: 주기 없이 소켓 이벤트로 구동.
+         * wait_fds 가 없으면 1 이 돌아오고, 아래 주기 경로를 그대로 탄다. */
+        int erc = event_step(rt, stop_flag);
+        if (erc == 0) {
+            clock_gettime(CLOCK_MONOTONIC, &next); /* 주기 모드 전환 대비 */
+            continue;
+        }
+        if (erc < 0) {
+            return erc;
+        }
+
+        /* 주기형 어댑터 (EtherNet/IP, PROFINET 의 cyclic I/O, 클라이언트 폴링) */
         int cycle_ms;
         int warn_us;
         uint32_t extra_wake_us;
@@ -956,6 +1072,7 @@ static int stop_thread_unlocked_prep(fb_runtime_t *rt)
         return 0;
     }
     rt->thread_stop = 1;
+    wake_cycle_thread(rt);
     return 1;
 }
 
@@ -1026,20 +1143,39 @@ int fb_open(const char *config_path, fb_runtime_t **out)
         free(rt);
         return FB_ERR_NOMEM;
     }
+    if (pthread_cond_init(&rt->cv, NULL) != 0) {
+        pthread_mutex_destroy(&rt->mu);
+        free(rt);
+        return FB_ERR_NOMEM;
+    }
+    rt->wake_fd[0] = -1;
+    rt->wake_fd[1] = -1;
+    if (pipe2(rt->wake_fd, O_NONBLOCK | O_CLOEXEC) != 0) {
+        pthread_cond_destroy(&rt->cv);
+        pthread_mutex_destroy(&rt->mu);
+        free(rt);
+        return FB_ERR_NOMEM;
+    }
     snprintf(rt->config_path, sizeof(rt->config_path), "%s", config_path);
 
     fb_session_t sess;
     int rc = session_build(config_path, &sess, rt->last_error,
                            sizeof(rt->last_error));
     if (rc != FB_OK) {
+        pthread_cond_destroy(&rt->cv);
         pthread_mutex_destroy(&rt->mu);
+        close(rt->wake_fd[0]);
+        close(rt->wake_fd[1]);
         free(rt);
         return rc;
     }
     rc = session_connect(&sess, rt->last_error, sizeof(rt->last_error));
     if (rc != FB_OK) {
         session_teardown(&sess, 0);
+        pthread_cond_destroy(&rt->cv);
         pthread_mutex_destroy(&rt->mu);
+        close(rt->wake_fd[0]);
+        close(rt->wake_fd[1]);
         free(rt);
         return rc;
     }
@@ -1060,6 +1196,7 @@ int fb_close(fb_runtime_t *rt)
         return FB_OK;
     }
     rt->thread_stop = 1;
+    wake_cycle_thread(rt);
     if (rt->thread_on) {
         pthread_join(rt->thread, NULL);
         rt->thread_on = 0;
@@ -1070,7 +1207,10 @@ int fb_close(fb_runtime_t *rt)
         rt->have_session = 0;
     }
     pthread_mutex_unlock(&rt->mu);
+    pthread_cond_destroy(&rt->cv);
     pthread_mutex_destroy(&rt->mu);
+    close(rt->wake_fd[0]);
+    close(rt->wake_fd[1]);
     free(rt);
     return FB_OK;
 }
@@ -1103,6 +1243,7 @@ int fb_reload(fb_runtime_t *rt, const char *config_path)
         session_teardown(&neu, 0);
         return FB_ERR_STATE;
     }
+    quiesce_locked(rt);
 
     if (rt->session.adapter->disconnect) {
         rt->session.adapter->disconnect(rt->session.adapter);
@@ -1113,6 +1254,7 @@ int fb_reload(fb_runtime_t *rt, const char *config_path)
         rec_err[0] = '\0';
         int rec = session_connect(&rt->session, rec_err, sizeof(rec_err));
         rt_set_err(rt, err[0] ? err : "reload connect failed");
+        resume_locked(rt);
         pthread_mutex_unlock(&rt->mu);
         session_teardown(&neu, 0);
         LOG_ERROR("fb_api",
@@ -1126,6 +1268,7 @@ int fb_reload(fb_runtime_t *rt, const char *config_path)
     rt->generation++;
     snprintf(rt->config_path, sizeof(rt->config_path), "%s", config_path);
     rt->last_error[0] = '\0';
+    resume_locked(rt); /* 사이클 스레드는 새 어댑터의 fd 로 다시 대기 */
     pthread_mutex_unlock(&rt->mu);
 
     session_teardown(&old, 0);
