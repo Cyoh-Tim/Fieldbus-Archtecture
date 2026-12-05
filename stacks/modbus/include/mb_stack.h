@@ -1,6 +1,7 @@
 #ifndef MB_STACK_H
 #define MB_STACK_H
 
+#include <poll.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -40,6 +41,21 @@ void mb_stack_destroy(mb_stack_t *s);
 int mb_stack_start(mb_stack_t *s);
 void mb_stack_stop(mb_stack_t *s);
 void mb_stack_poll(mb_stack_t *s);
+
+/*
+ * Server: fill fds with the listen socket and every connected master.
+ * *timeout_ms is the time until the earliest idle_timeout_ms, or -1 when
+ * no master is connected. Returns the number of fds, or a negative value
+ * when this stack is not a listening server (caller keeps cycle_ms).
+ * A master with a queued response tail is waited on for POLLOUT as well,
+ * so a short send is flushed without waiting for the idle timeout.
+ */
+int mb_stack_wait_fds(mb_stack_t *s, struct pollfd *fds, int cap,
+                      int *timeout_ms);
+
+/* Client: milliseconds until reconnect is allowed. 0 when connected, when
+ * no backoff is armed, or when the backoff has already elapsed. */
+int mb_stack_client_backoff_ms(const mb_stack_t *s);
 
 int mb_stack_connected(const mb_stack_t *s);
 const mb_cfg_t *mb_stack_cfg(const mb_stack_t *s);

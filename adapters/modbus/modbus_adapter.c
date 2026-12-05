@@ -4,10 +4,12 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <cJSON.h>
 
@@ -43,8 +45,53 @@ typedef struct {
     mb_role_t role;
     modbus_point_t points[MAX_POINTS];
     int point_count;
+    /* 0: unset, client keeps cycle_ms. >0: read all points on this period. */
+    int poll_interval_ms;
+    uint64_t next_due_ns;
     char last_error[128];
 } modbus_ctx_t;
+
+static uint64_t mb_mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Next client wake: poll_interval, or the reconnect backoff if that is later. */
+static void mb_schedule_due(modbus_ctx_t *ctx, uint64_t now)
+{
+    uint64_t due;
+    int backoff;
+    if (!ctx || ctx->poll_interval_ms <= 0) {
+        return;
+    }
+    due = now + (uint64_t)ctx->poll_interval_ms * 1000000ull;
+    backoff = mb_stack_client_backoff_ms(ctx->stack);
+    if (backoff > 0) {
+        uint64_t bdue = now + (uint64_t)backoff * 1000000ull;
+        if (bdue > due) {
+            due = bdue;
+        }
+    }
+    ctx->next_due_ns = due;
+}
+
+static int mb_ms_until(uint64_t now, uint64_t due)
+{
+    uint64_t ms;
+    if (due <= now) {
+        return 0;
+    }
+    ms = (due - now + 999999ull) / 1000000ull;
+    if (ms < 1ull) {
+        ms = 1ull;
+    }
+    if (ms > (uint64_t)INT_MAX) {
+        ms = (uint64_t)INT_MAX;
+    }
+    return (int)ms;
+}
 
 static int eqi(const char *a, const char *b)
 {
@@ -521,6 +568,14 @@ static int mb_init(protocol_adapter_t *self, const char *protocol_params_json,
             any = cJSON_GetObjectItemCaseSensitive(params, "accept_any_unit");
         }
         cfg.unit_id_any = cJSON_IsTrue(any) ? 1 : 0;
+        {
+            int found_poll = 0;
+            int piv = json_get_int(params, "poll_interval_ms", NULL, NULL, 0,
+                                   &found_poll);
+            if (found_poll && piv > 0) {
+                ctx->poll_interval_ms = piv;
+            }
+        }
         cJSON_Delete(params);
     }
 
@@ -572,11 +627,23 @@ static void mb_disconnect(protocol_adapter_t *self)
 static void mb_poll_cycle(protocol_adapter_t *self)
 {
     modbus_ctx_t *ctx = self->ctx;
+    int backoff;
     if (!ctx || !ctx->stack) {
+        return;
+    }
+    /* poll_interval_ms 가 있으면 그 시각(또는 재연결 백오프) 전에는 읽지 않는다.
+     * 설정이 없으면 호출마다 읽어서 cycle_ms 동작을 유지한다. */
+    if (ctx->role == MB_ROLE_CLIENT && ctx->poll_interval_ms > 0 &&
+        mb_mono_ns() < ctx->next_due_ns) {
         return;
     }
     mb_stack_poll(ctx->stack);
     if (ctx->role != MB_ROLE_CLIENT) {
+        return;
+    }
+    backoff = mb_stack_client_backoff_ms(ctx->stack);
+    if (ctx->poll_interval_ms > 0 && backoff > 0) {
+        ctx->next_due_ns = mb_mono_ns() + (uint64_t)backoff * 1000000ull;
         return;
     }
     for (int i = 0; i < ctx->point_count; i++) {
@@ -589,6 +656,45 @@ static void mb_poll_cycle(protocol_adapter_t *self)
             LOG_WARN("modbus", "%s", ctx->last_error);
         }
     }
+    if (ctx->poll_interval_ms > 0) {
+        mb_schedule_due(ctx, mb_mono_ns());
+    }
+}
+
+static int mb_wait_fds(protocol_adapter_t *self, struct pollfd *fds, int cap,
+                       int *timeout_ms)
+{
+    modbus_ctx_t *ctx;
+    uint64_t now;
+    uint64_t due;
+    int backoff;
+    if (!self || !timeout_ms) {
+        return -1;
+    }
+    ctx = self->ctx;
+    if (!ctx || !ctx->stack) {
+        return -1;
+    }
+    if (ctx->role == MB_ROLE_SERVER) {
+        return mb_stack_wait_fds(ctx->stack, fds, cap, timeout_ms);
+    }
+    /* 클라이언트가 주기를 지정하지 않으면 cycle_ms 경로. */
+    if (ctx->poll_interval_ms <= 0) {
+        return -1;
+    }
+    (void)fds;
+    (void)cap;
+    now = mb_mono_ns();
+    due = ctx->next_due_ns;
+    backoff = mb_stack_client_backoff_ms(ctx->stack);
+    if (backoff > 0) {
+        uint64_t bdue = now + (uint64_t)backoff * 1000000ull;
+        if (bdue > due) {
+            due = bdue;
+        }
+    }
+    *timeout_ms = mb_ms_until(now, due);
+    return 0;
 }
 
 static modbus_point_t *find_point(modbus_ctx_t *ctx, const char *name)
@@ -1031,6 +1137,7 @@ protocol_adapter_t *modbus_adapter_create(void)
     a->connect = mb_connect;
     a->disconnect = mb_disconnect;
     a->poll_cycle = mb_poll_cycle;
+    a->wait_fds = mb_wait_fds;
     a->read_point = mb_read_point;
     a->write_point = mb_write_point;
     a->health = mb_health;
