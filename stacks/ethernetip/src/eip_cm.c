@@ -638,6 +638,8 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
     c->last_rx_ns = eip_now_ns();
     c->o2t_seen = 0;
     c->last_tx_ns = 0;
+    /* TCP/TLS peer of this Forward Open. Forward Close compares the closer
+     * with it (A20261012-2). 0 means mock / no peer, and that check is skipped. */
     c->originator_ip = s->rr_originator_ip;
     /* Produce as soon as the connection exists. 0x8001 names the consumer
      * socket; otherwise T->O goes to the Originator at UDP 2222. A mock
@@ -705,7 +707,7 @@ int eip_cm_forward_close(eip_stack_t *s, const uint8_t *data, size_t len,
     uint16_t vendor = eip_rd_le16(data + 4);
     uint32_t orig_serial = eip_rd_le32(data + 6);
 
-    int found = 0;
+    int slot = -1;
     for (int i = 0; i < EIP_CLASS1_CONN_MAX; i++) {
         eip_class1_conn_t *c = &s->class1[i];
         if (!c->in_use) {
@@ -713,12 +715,11 @@ int eip_cm_forward_close(eip_stack_t *s, const uint8_t *data, size_t len,
         }
         if (c->conn_serial == conn_serial && c->vendor_id == vendor &&
             c->originator_serial == orig_serial) {
-            c->in_use = 0;
-            found = 1;
+            slot = i;
             break;
         }
     }
-    if (!found) {
+    if (slot < 0) {
         LOG_WARN("ethernetip",
                  "Forward Close rejected: connection not found serial=0x%04x "
                  "vendor=0x%04x orig=0x%08x",
@@ -726,6 +727,48 @@ int eip_cm_forward_close(eip_stack_t *s, const uint8_t *data, size_t len,
         *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_CONN_NOT_FOUND,
                            conn_serial, vendor, orig_serial, 0);
         return 0;
+    }
+
+    /* Triad match is not enough when both addresses are known. A different
+     * TCP/TLS peer leaves the connection up: General 0x0F, no additional
+     * status, then the triad and a zero application reply. Peer 0 (mock)
+     * or an originator recorded as 0 skips the check. */
+    {
+        eip_class1_conn_t *c = &s->class1[slot];
+        uint32_t closer = s->rr_originator_ip;
+        if (closer != 0 && c->originator_ip != 0 && closer != c->originator_ip) {
+            LOG_WARN("ethernetip",
+                     "Forward Close rejected: peer %u.%u.%u.%u is not "
+                     "originator %u.%u.%u.%u serial=0x%04x vendor=0x%04x "
+                     "orig=0x%08x",
+                     (closer >> 24) & 0xff, (closer >> 16) & 0xff,
+                     (closer >> 8) & 0xff, closer & 0xff,
+                     (c->originator_ip >> 24) & 0xff,
+                     (c->originator_ip >> 16) & 0xff,
+                     (c->originator_ip >> 8) & 0xff, c->originator_ip & 0xff,
+                     conn_serial, vendor, orig_serial);
+            if (resp_cap < 14) {
+                *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_NO_BUFFER,
+                                   conn_serial, vendor, orig_serial, 0);
+                return 0;
+            }
+            size_t r = 0;
+            resp[r++] = (uint8_t)(service | CIP_SVC_REPLY);
+            resp[r++] = 0;
+            resp[r++] = CIP_STATUS_PRIVILEGE;
+            resp[r++] = 0; /* no additional status */
+            eip_wr_le16(resp + r, conn_serial);
+            r += 2;
+            eip_wr_le16(resp + r, vendor);
+            r += 2;
+            eip_wr_le32(resp + r, orig_serial);
+            r += 4;
+            resp[r++] = 0; /* application reply size */
+            resp[r++] = 0;
+            *resp_len = r;
+            return 0;
+        }
+        c->in_use = 0;
     }
 
     if (resp_cap < 14) {
