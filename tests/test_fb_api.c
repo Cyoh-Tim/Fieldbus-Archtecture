@@ -488,7 +488,11 @@ static void test_cycle_delay_us(const char *dir, int warn_us, int expect_overrun
 }
 
 /* 기상 지연만 기준을 넘고 마감은 지키는 사이클이 이어져도
- * 지터 요약은 1초에 한 번 이하다. */
+ * 지터 요약은 1초에 한 번 이하다.
+ *
+ * A20261008-2 이후 Modbus 서버는 cycle_ms 루프를 타지 않는다. 지터 집계는
+ * poll_interval_ms 가 없는 클라이언트(기존 cycle_ms 경로)로 본다. 포인트가
+ * 없으면 poll_cycle 은 재연결 확인만 해서 20ms 안에 끝난다. */
 static void test_jitter_summary_rate(const char *dir)
 {
     const char *what = "t7 jitter summary rate";
@@ -499,7 +503,6 @@ static void test_jitter_summary_rate(const char *dir)
         g_fail = 1;
         return;
     }
-    close(lfd);
 
     char path[256];
     snprintf(path, sizeof(path), "%s/t7_jitter.json", dir);
@@ -508,23 +511,20 @@ static void test_jitter_summary_rate(const char *dir)
         body, sizeof(body),
         "{\n"
         "  \"protocol\": \"modbus_tcp\",\n"
-        "  \"device\": {\"name\": \"t7jitter\", \"role\": \"server\"},\n"
+        "  \"device\": {\"name\": \"t7jitter\", \"role\": \"client\"},\n"
         "  \"cycle_ms\": 20,\n"
         "  \"cycle_warn_us\": 100,\n"
         "  \"protocol_params\": {\n"
-        "    \"role\": \"server\", \"ip\": \"127.0.0.1\", \"port\": %d,\n"
-        "    \"unit_id\": 1, \"max_clients\": 1\n"
+        "    \"role\": \"client\", \"ip\": \"127.0.0.1\", \"port\": %d,\n"
+        "    \"unit_id\": 1, \"client_timeout_ms\": 50\n"
         "  },\n"
-        "  \"points\": [\n"
-        "    {\"name\": \"count\", \"access\": \"read\",\n"
-        "     \"data_type\": \"uint16\",\n"
-        "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40001}}}\n"
-        "  ]\n"
+        "  \"points\": []\n"
         "}\n",
         port);
     if (nb < 0 || (size_t)nb >= sizeof(body) || write_file(path, body) != 0) {
         fprintf(stderr, "FAIL: %s (config write)\n", what);
         g_fail = 1;
+        close(lfd);
         return;
     }
 
@@ -533,6 +533,7 @@ static void test_jitter_summary_rate(const char *dir)
     if (rc != FB_OK || !rt) {
         fprintf(stderr, "FAIL: %s (fb_open %s)\n", what, fb_strerror(rc));
         g_fail = 1;
+        close(lfd);
         return;
     }
     /* 200µs 기상 지연. poll 은 짧아서 wake+elapsed 는 20ms 사이클 안이다. */
@@ -547,6 +548,7 @@ static void test_jitter_summary_rate(const char *dir)
         fprintf(stderr, "FAIL: %s (stderr capture)\n", what);
         g_fail = 1;
         fb_close(rt);
+        close(lfd);
         return;
     }
     rc = fb_start(rt);
@@ -555,6 +557,7 @@ static void test_jitter_summary_rate(const char *dir)
         fprintf(stderr, "FAIL: %s (fb_start %s)\n", what, fb_strerror(rc));
         g_fail = 1;
         fb_close(rt);
+        close(lfd);
         return;
     }
     struct timespec pause = {2, 300000000L};
@@ -564,6 +567,7 @@ static void test_jitter_summary_rate(const char *dir)
         fprintf(stderr, "FAIL: %s (stderr restore)\n", what);
         g_fail = 1;
         fb_close(rt);
+        close(lfd);
         return;
     }
 
@@ -601,6 +605,7 @@ static void test_jitter_summary_rate(const char *dir)
         g_fail = 1;
     }
     fb_close(rt);
+    close(lfd);
 }
 
 /*
