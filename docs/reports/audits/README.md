@@ -77,3 +77,4 @@
 | 2026-12-02 | PN 입문서 후속 (11단계 제안 선별) | [20261202-pn-primer-followups.md](20261202-pn-primer-followups.md) | 146–147 (A20261202-1, -2) | #254 제안. 입문서 낡은 서술 9곳 (문서), GSDML 의 DAP subslot 1·Port 0x8001 미장착으로 ModuleDiff NoSubmodule (opus 판단, 오라클 known_defect 2건) |
 | 2026-12-03 | EIP 입문서 후속 (11단계 제안 선별) | [20261203-eip-primer-followups.md](20261203-eip-primer-followups.md) | 148 (A20261203-1) | #261 제안. `docs/protocols/ethernetip.md` 낡은 서술 7곳 (문서만) |
 | 2026-12-06 | fuzz 장시간 캠페인 (일요일 감사, opus) + #269 제안 | [20261206-fuzz.md](20261206-fuzz.md) | 149 (A20261206-1, 문서) | 7개 하니스 × 600초 발견 없음. CI 제안: fuzz job `UBSAN_OPTIONS` 누락 (UB 가 나도 PASS), weekly 에 `fuzz_pn_snmp` 없음. 확인 필요: 패킷당 로그 속도 제한 없음, Modbus 예외 응답 `resp[8]` |
+| 2026-12-07 | EIP LLDP TTL 오버플로 (11단계 제안 선별) | [20261207-eip-lldp-ttl.md](20261207-eip-lldp-ttl.md) | 150 (A20261207-1) | #274 제안. `eip_lldp.c:74` signed overflow UB 재현, 곱 65535 초과 시 TTL 잘림. `fuzz` job 확률적 FAIL 원인 |
