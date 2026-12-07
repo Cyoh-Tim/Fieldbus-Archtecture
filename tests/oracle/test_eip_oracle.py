@@ -1203,8 +1203,6 @@ def _still_open(s, serial):
     return rsp[2] == 0x01 and ext_status(rsp) == 0x0100, rsp.hex()
 
 
-@known_defect("A20261012-2", "다른 IP 의 Forward Close 가 triad 만 맞으면 남의 Class 1 연결을 닫는다. "
-              "OpENer·CIPster 는 연결을 두고 General 0x0F")
 def test_forward_close_from_other_ip_rejected(sess, eip_dut):
     serial = _open_held(sess)
     other = SessionFrom(eip_dut.port, "127.0.0.2")
