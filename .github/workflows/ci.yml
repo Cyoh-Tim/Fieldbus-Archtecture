@@ -134,6 +134,10 @@ jobs:
       - name: Seed corpora
         run: python3 tests/fuzz/gen_corpus.py
       - name: Run each target ~60s
+        # UBSan 은 기본으로 보고만 하고 계속 돈다 (rc 0). 위반을 job 실패로 만든다.
+        # sanitizers job·fuzz-weekly.yml 과 같은 값 (2026-12-06 fuzz 감사).
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
           run_one() {
