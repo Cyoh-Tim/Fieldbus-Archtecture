@@ -41,6 +41,8 @@ jobs:
             corpus: pn_eth
           - target: fuzz_pn_rpc
             corpus: pn_rpc
+          - target: fuzz_pn_snmp
+            corpus: pn_snmp
     steps:
       - uses: actions/checkout@v4
 
