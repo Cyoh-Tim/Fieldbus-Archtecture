@@ -175,7 +175,8 @@
 | 147 | A20261202-2 | PN 이 GSDML 의 DAP subslot 1·Port 0x8001 을 꽂지 않음 — GSDML 대로 구성한 Connect 에 ModuleDiff (NoSubmodule), 두 서브모듈 IOPS Bad | `stacks/profinet/`, `tests/` | A20261202-2 ×2 | 출처 #254 제안 10 (opus 판단), 보고서 [audits/20261202-pn-primer-followups.md](audits/20261202-pn-primer-followups.md). p-net `pnet_api.h`·`pf_cmrpc.c`·`pf_cmdev.c` |
 | 148 | A20261203-1 | EIP 입문서에 남은 낡은 서술 7곳 (ACD State, O→T ID 에코, transport 검사, SendUnitData 상태, T→O 목적지 고정, FO 실패 general, EDS Param1) | `docs/` | 없음 | 출처 #261 제안 1~7, 보고서 [audits/20261203-eip-primer-followups.md](audits/20261203-eip-primer-followups.md). 문서만 |
 | 149 | A20261206-1 | Modbus 입문서의 서버 타이밍 서술 3곳 (§6.8 주기적 폴링 서버, §9.7 표, 부록 D 17행) 이 #269 (이벤트 구동) 뒤 낡음 | `docs/` | 없음 | 출처 #269 제안, 보고서 [audits/20261206-fuzz.md](audits/20261206-fuzz.md). 문서만 |
-| 150 | A20261207-1 | EIP LLDP TTL 을 `uint16×uint16` 을 `int` 로 곱해 signed overflow (UB), 65535 초과 시 TTL 잘림 — CIP Set_Attribute_Single 0x109 Attr 2/3 로 원격에서 설정 가능, `fuzz` job 확률적 FAIL (높음) | `stacks/ethernetip/`, `tests/` | 없음 | 출처 #274 제안, 보고서 [audits/20261207-eip-lldp-ttl.md](audits/20261207-eip-lldp-ttl.md) |
+| 150 | A20261207-1 | EIP LLDP TTL 을 `uint16×uint16` 을 `int` 로 곱해 signed overflow (UB), 65535 초과 시 TTL 잘림 — CIP Set_Attribute_Single 0x109 Attr 2/3 로 원격에서 설정 가능, `fuzz` job 확률적 FAIL (높음) | `stacks/ethernetip/`, `tests/` | 없음 | 출처 #274 제안, 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md) |
+| 151 | A20261207-2 | EIP·PN 입문서 낡은 서술 4곳 — `ethernetip.md` 5.7 Forward Close IP 검사 없음·6.7 "없어도 성공", `profinet.md` 0.5·0.11 기본 MAC (#272·#275 뒤) | `docs/` | 없음 | 출처 #272 발견 1·2, #275 발견 2. 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md). 문서만 |
 
 ## v0.2.0 릴리스 게이트
 
