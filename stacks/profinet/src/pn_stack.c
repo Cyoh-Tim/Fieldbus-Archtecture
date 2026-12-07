@@ -71,14 +71,14 @@ pn_stack_t *pn_stack_create(const pn_cfg_t *cfg)
         }
     }
     if (!s->cfg.mac_set) {
-        /* locally administered default */
+        /* locally administered fallback; keep mac_set=0 so pn_eth_open
+         * reads SIOCGIFHWADDR on a real interface (mock keeps this). */
         s->cfg.mac[0] = 0x02;
         s->cfg.mac[1] = 0xFB;
         s->cfg.mac[2] = 0x00;
         s->cfg.mac[3] = 0x00;
         s->cfg.mac[4] = 0x00;
         s->cfg.mac[5] = 0x01;
-        s->cfg.mac_set = 1;
     }
     pthread_mutex_init(&s->io_lock, NULL);
     memset(s->input_image, 0, sizeof(s->input_image));

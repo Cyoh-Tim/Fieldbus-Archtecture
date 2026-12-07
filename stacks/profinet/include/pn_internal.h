@@ -231,6 +231,18 @@ struct pn_stack {
 };
 
 uint64_t pn_now_ns(void);
+#define PN_HAVE_ETH_OPEN_WITH 1
+typedef struct pn_eth_sys {
+    int (*open_raw)(void *ctx);
+    int (*get_ifindex)(void *ctx, int fd, const char *iface, int *ifindex);
+    int (*get_hwaddr)(void *ctx, int fd, const char *iface, uint16_t *sa_family,
+                      uint8_t mac[6]);
+    int (*bind_raw)(void *ctx, int fd, int ifindex);
+    int (*set_nonblock)(void *ctx, int fd);
+    void (*close_fd)(void *ctx, int fd);
+    void *ctx;
+} pn_eth_sys_t;
+int pn_eth_open_with(pn_stack_t *s, const pn_eth_sys_t *sys);
 int pn_eth_open(pn_stack_t *s);
 void pn_eth_close(pn_stack_t *s);
 int pn_eth_send(pn_stack_t *s, const uint8_t *frame, size_t len);

@@ -13,6 +13,7 @@
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
 #include <net/if.h>
+#include <net/if_arp.h>
 #include <net/route.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -93,8 +94,82 @@ int pn_eth_parse(const uint8_t *frame, size_t len, const uint8_t **payload,
     return 0;
 }
 
-int pn_eth_open(pn_stack_t *s)
+static int sys_open_raw(void *ctx)
 {
+    (void)ctx;
+    int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    return fd < 0 ? -errno : fd;
+}
+
+static int sys_get_ifindex(void *ctx, int fd, const char *iface, int *ifindex)
+{
+    (void)ctx;
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", iface);
+    if (ioctl(fd, SIOCGIFINDEX, &ifr) < 0) {
+        return -errno;
+    }
+    *ifindex = ifr.ifr_ifindex;
+    return 0;
+}
+
+static int sys_get_hwaddr(void *ctx, int fd, const char *iface,
+                          uint16_t *sa_family, uint8_t mac[6])
+{
+    (void)ctx;
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", iface);
+    if (ioctl(fd, SIOCGIFHWADDR, &ifr) < 0) {
+        return -errno;
+    }
+    *sa_family = (uint16_t)ifr.ifr_hwaddr.sa_family;
+    memcpy(mac, ifr.ifr_hwaddr.sa_data, 6);
+    return 0;
+}
+
+static int sys_bind_raw(void *ctx, int fd, int ifindex)
+{
+    (void)ctx;
+    struct sockaddr_ll sll;
+    memset(&sll, 0, sizeof(sll));
+    sll.sll_family = AF_PACKET;
+    sll.sll_protocol = htons(ETH_P_ALL);
+    sll.sll_ifindex = ifindex;
+    if (bind(fd, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
+        return -errno;
+    }
+    return 0;
+}
+
+static int sys_set_nonblock(void *ctx, int fd)
+{
+    (void)ctx;
+    return set_nonblock(fd);
+}
+
+static void sys_close_fd(void *ctx, int fd)
+{
+    (void)ctx;
+    close(fd);
+}
+
+static const pn_eth_sys_t k_real_eth_sys = {
+    .open_raw = sys_open_raw,
+    .get_ifindex = sys_get_ifindex,
+    .get_hwaddr = sys_get_hwaddr,
+    .bind_raw = sys_bind_raw,
+    .set_nonblock = sys_set_nonblock,
+    .close_fd = sys_close_fd,
+    .ctx = NULL,
+};
+
+int pn_eth_open_with(pn_stack_t *s, const pn_eth_sys_t *sys)
+{
+    if (!s) {
+        return -EINVAL;
+    }
     if (s->use_eth_ops) {
         return 0;
     }
@@ -103,43 +178,74 @@ int pn_eth_open(pn_stack_t *s)
         return 0;
     }
 
-    int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    int (*open_raw)(void *) =
+        (sys && sys->open_raw) ? sys->open_raw : k_real_eth_sys.open_raw;
+    int (*get_ifindex)(void *, int, const char *, int *) =
+        (sys && sys->get_ifindex) ? sys->get_ifindex : k_real_eth_sys.get_ifindex;
+    int (*get_hwaddr)(void *, int, const char *, uint16_t *, uint8_t *) =
+        (sys && sys->get_hwaddr) ? sys->get_hwaddr : k_real_eth_sys.get_hwaddr;
+    int (*bind_raw)(void *, int, int) =
+        (sys && sys->bind_raw) ? sys->bind_raw : k_real_eth_sys.bind_raw;
+    int (*set_nb)(void *, int) =
+        (sys && sys->set_nonblock) ? sys->set_nonblock
+                                   : k_real_eth_sys.set_nonblock;
+    void (*close_fd)(void *, int) =
+        (sys && sys->close_fd) ? sys->close_fd : k_real_eth_sys.close_fd;
+    void *ctx = sys ? sys->ctx : NULL;
+
+    int fd = open_raw(ctx);
     if (fd < 0) {
         LOG_ERROR("pn_eth", "AF_PACKET socket 실패: %s (CAP_NET_RAW 필요)",
-                  strerror(errno));
-        return -errno;
+                  strerror(-fd));
+        return fd;
     }
 
-    struct ifreq ifr;
-    memset(&ifr, 0, sizeof(ifr));
-    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", s->cfg.iface);
-    if (ioctl(fd, SIOCGIFINDEX, &ifr) < 0) {
+    int ifindex = 0;
+    int rc = get_ifindex(ctx, fd, s->cfg.iface, &ifindex);
+    if (rc < 0) {
         LOG_ERROR("pn_eth", "iface %s 없음", s->cfg.iface);
-        close(fd);
-        return -errno;
+        close_fd(ctx, fd);
+        return rc;
     }
-    s->ifindex = ifr.ifr_ifindex;
 
+    uint8_t iface_mac[6] = {0};
+    int have_iface_mac = 0;
     if (!s->cfg.mac_set) {
-        if (ioctl(fd, SIOCGIFHWADDR, &ifr) == 0) {
-            memcpy(s->cfg.mac, ifr.ifr_hwaddr.sa_data, 6);
-            s->cfg.mac_set = 1;
+        uint16_t fam = 0;
+        int hw_rc = get_hwaddr(ctx, fd, s->cfg.iface, &fam, iface_mac);
+        static const uint8_t k_zero[6] = {0};
+        if (hw_rc == 0 && fam == ARPHRD_ETHER &&
+            memcmp(iface_mac, k_zero, 6) != 0) {
+            have_iface_mac = 1;
+        } else {
+            LOG_WARN("pn_eth",
+                     "SIOCGIFHWADDR 실패 (%s) — 기본 MAC 사용",
+                     s->cfg.iface);
         }
     }
 
-    struct sockaddr_ll sll;
-    memset(&sll, 0, sizeof(sll));
-    sll.sll_family = AF_PACKET;
-    sll.sll_protocol = htons(ETH_P_ALL);
-    sll.sll_ifindex = s->ifindex;
-    if (bind(fd, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
-        LOG_ERROR("pn_eth", "bind 실패: %s", strerror(errno));
-        close(fd);
-        return -errno;
+    rc = bind_raw(ctx, fd, ifindex);
+    if (rc < 0) {
+        LOG_ERROR("pn_eth", "bind 실패: %s", strerror(-rc));
+        close_fd(ctx, fd);
+        return rc;
     }
-    set_nonblock(fd);
+    (void)set_nb(ctx, fd);
+    s->ifindex = ifindex;
+    if (have_iface_mac) {
+        memcpy(s->cfg.mac, iface_mac, 6);
+        s->cfg.mac_set = 1;
+        LOG_INFO("pn_eth", "iface %s mac=%02x:%02x:%02x:%02x:%02x:%02x",
+                 s->cfg.iface, s->cfg.mac[0], s->cfg.mac[1], s->cfg.mac[2],
+                 s->cfg.mac[3], s->cfg.mac[4], s->cfg.mac[5]);
+    }
     s->fd_eth = fd;
     return 0;
+}
+
+int pn_eth_open(pn_stack_t *s)
+{
+    return pn_eth_open_with(s, NULL);
 }
 
 void pn_eth_close(pn_stack_t *s)

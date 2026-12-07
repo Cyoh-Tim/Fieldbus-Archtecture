@@ -192,8 +192,6 @@ def test_pnlab_rtc1_data_status_run(session):
 # 장치 MAC 은 그 인터페이스의 MAC 이다: DCP·RTC1 의 출발지와 IP(ARP) 가 같은 주소를 써야 한다.
 # 다른 MAC 을 알리면 실 NIC 의 유니캐스트 필터가 컨트롤러의 O->T(목적지 = DCP 로 배운 MAC)를 버려 AR 이 끊기고,
 # 같은 기본값을 쓰는 장치 두 대는 MAC 이 충돌한다. p-net src/common/pf_eth.c 는 pnal_get_macaddress(netif_name) 로 인터페이스 MAC 을 쓴다.
-@known_defect("A20261007-2", "인터페이스 MAC 대신 고정 기본값 02:FB:00:00:00:01 로 DCP·RTC1 을 보낸다 "
-              "(pn_stack_create 가 mac_set 을 먼저 켜서 pn_eth_open 의 SIOCGIFHWADDR 분기가 죽어 있다)")
 def test_pnlab_device_uses_interface_mac(session):
     assert session["dcp_mac"] == session["iface_mac"], \
         f"DCP 출발지 {session['dcp_mac']} / 인터페이스 {session['iface_mac']}"
