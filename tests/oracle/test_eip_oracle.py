@@ -1233,8 +1233,6 @@ def test_forward_close_same_ip_new_session_allowed(eip_dut):
 # ================================================================ 감사 A20261018 (EtherNet/IP 스택)
 # 보고서: docs/reports/audits/20261018-eip-stack.md. 기대값 근거는 OpENer (d8820ef) 와
 # docs/protocols/ethernetip.md 의 사양 서술이다. 스택 코드를 참조하지 않는다.
-@known_defect("A20261018-1", "O→T 데이터 길이가 연결 크기와 달라도 앞부분을 출력에 쓴다 (짧으면 앞 바이트만, 길면 잘라서). "
-              "사양·OpENer 는 그 패킷의 데이터를 버린다")
 @pytest.mark.parametrize("data", [bytes([0x11, 0x22]), bytes([0x11] * 8)], ids=["short", "long"])
 def test_o2t_wrong_length_not_applied(sess, eip_dut, data):
     u = io_socket()
