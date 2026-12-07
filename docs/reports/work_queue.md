@@ -174,6 +174,7 @@
 | 146 | A20261202-1 | PN 입문서에 남은 낡은 서술 9곳 (CycleCounter 증가량, IOPS/IOCS·수신, C_SDU 오프셋, PNIOStatus·Read 헤더, ModuleDiff, RT 주기, `apply_os_ip`, Get BlockInfo, 알람 ACK) | `docs/` | 없음 | 출처 #254 제안 1~9, 보고서 [audits/20261202-pn-primer-followups.md](audits/20261202-pn-primer-followups.md). 문서만. 큐 68 (#254) 이후 |
 | 147 | A20261202-2 | PN 이 GSDML 의 DAP subslot 1·Port 0x8001 을 꽂지 않음 — GSDML 대로 구성한 Connect 에 ModuleDiff (NoSubmodule), 두 서브모듈 IOPS Bad | `stacks/profinet/`, `tests/` | A20261202-2 ×2 | 출처 #254 제안 10 (opus 판단), 보고서 [audits/20261202-pn-primer-followups.md](audits/20261202-pn-primer-followups.md). p-net `pnet_api.h`·`pf_cmrpc.c`·`pf_cmdev.c` |
 | 148 | A20261203-1 | EIP 입문서에 남은 낡은 서술 7곳 (ACD State, O→T ID 에코, transport 검사, SendUnitData 상태, T→O 목적지 고정, FO 실패 general, EDS Param1) | `docs/` | 없음 | 출처 #261 제안 1~7, 보고서 [audits/20261203-eip-primer-followups.md](audits/20261203-eip-primer-followups.md). 문서만 |
+| 149 | A20261206-1 | Modbus 입문서의 서버 타이밍 서술 3곳 (§6.8 주기적 폴링 서버, §9.7 표, 부록 D 17행) 이 #269 (이벤트 구동) 뒤 낡음 | `docs/` | 없음 | 출처 #269 제안, 보고서 [audits/20261206-fuzz.md](audits/20261206-fuzz.md). 문서만 |
 
 ## v0.2.0 릴리스 게이트
 
