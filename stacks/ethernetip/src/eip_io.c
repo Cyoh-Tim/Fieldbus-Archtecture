@@ -76,6 +76,27 @@ int eip_io_handle_udp(eip_stack_t *s, const uint8_t *frame, size_t len,
     if (c->o2t_seq_valid && (int32_t)(seq - c->o2t_seq) <= 0) {
         return 0;
     }
+
+    /* Fixed-size Class 1 connection: Connected Data must contain the
+     * 2-byte CIP sequence count, optional 4-byte Run/Idle header, and
+     * the exact output assembly byte count (OpENer
+     * NotifyAssemblyConnectedDataReceived). Drop mismatched lengths
+     * before advancing sequence, watchdog, or T->O destination.
+     * For standard connections (o2t_size == output_size + 2 or + 6),
+     * expected_len equals c->o2t_size; legacy o2t_size == output_size
+     * connections (before A20261018-2) still carry 2 + output_size on
+     * the wire.
+     */
+    size_t expected_len =
+        2u + (c->o2t_run_idle ? 4u : 0u) + (size_t)s->output_size;
+    if (payload_len != expected_len) {
+        LOG_WARN("ethernetip",
+                 "Class1 O->T length %zu != expected %zu (o2t_size=%u, "
+                 "run_idle=%u) — dropped",
+                 payload_len, expected_len, c->o2t_size, c->o2t_run_idle);
+        return 0;
+    }
+
     c->o2t_seq = seq;
     c->o2t_seq_valid = 1;
 
