@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int g_fail;
 
@@ -14,6 +15,45 @@ static void expect(int cond, const char *msg)
         fprintf(stderr, "FAIL: %s\n", msg);
         g_fail = 1;
     }
+}
+
+static int capture_begin(int *saved, FILE **tmp)
+{
+    *tmp = tmpfile();
+    if (!*tmp) {
+        return -1;
+    }
+    fflush(stderr);
+    *saved = dup(fileno(stderr));
+    if (*saved < 0) {
+        fclose(*tmp);
+        *tmp = NULL;
+        return -1;
+    }
+    if (dup2(fileno(*tmp), fileno(stderr)) < 0) {
+        close(*saved);
+        fclose(*tmp);
+        *tmp = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+static void capture_end(int saved, FILE *tmp, char *buf, size_t cap)
+{
+    fflush(stderr);
+    if (saved >= 0) {
+        dup2(saved, fileno(stderr));
+        close(saved);
+    }
+    buf[0] = '\0';
+    if (!tmp) {
+        return;
+    }
+    rewind(tmp);
+    size_t n = fread(buf, 1, cap - 1, tmp);
+    buf[n] = '\0';
+    fclose(tmp);
 }
 
 static uint32_t be_u32(const uint8_t *p)
@@ -121,10 +161,143 @@ static void test_adapter_mapping(void)
     a->destroy(a);
 }
 
+static void expect_init_result(const char *params, const char *points,
+                               int want_ok, const char *msg)
+{
+    protocol_adapter_t *a = slmp_adapter_create();
+    expect(a != NULL, "slmp_adapter_create");
+    if (!a) {
+        return;
+    }
+    int rc = a->init(a, params, points);
+    if (want_ok) {
+        if (rc != 0) {
+            fprintf(stderr, "FAIL: %s init rc=%d want 0\n", msg, rc);
+            g_fail = 1;
+        }
+    } else if (rc == 0) {
+        fprintf(stderr, "FAIL: %s init succeeded (want failure)\n", msg);
+        g_fail = 1;
+    }
+    a->destroy(a);
+}
+
+static void test_head_24bit_bounds(void)
+{
+    const char *client_params =
+        "{\"role\":\"client\",\"plc_ip\":\"127.0.0.1\",\"port\":5000}";
+    const char *server_params =
+        "{\"role\":\"server\",\"ip\":\"127.0.0.1\",\"port\":0}";
+
+    const struct {
+        const char *name;
+        const char *params;
+        const char *points;
+    } bad[] = {
+        {"numeric start 16777216 (client)", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":16777216}}}]"},
+        {"numeric start 16777221 (server)", server_params,
+         "[{\"name\":\"p\",\"access\":\"read\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":16777221}}}]"},
+        {"numeric start -1", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":-1}}}]"},
+        {"numeric start 4294967296", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":4294967296}}}]"},
+        {"numeric start 100.5", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":100.5}}}]"},
+        {"numeric address 16777216", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"address\":16777216}}}]"},
+        {"numeric head 16777216", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"head\":16777216}}}]"},
+        {"numeric addr 16777216", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"addr\":16777216}}}]"},
+        {"numeric register 16777216", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"register\":16777216}}}]"},
+        {"numeric addr -1", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"addr\":-1}}}]"},
+        {"string start 16777216", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":\"16777216\"}}}]"},
+        {"string start D16777216", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"start\":\"D16777216\"}}}]"},
+        {"string start W1000000", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"start\":\"W1000000\"}}}]"},
+        {"string addr 16777216", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"addr\":\"16777216\"}}}]"},
+        {"string start D-0", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":\"-0\"}}}]"},
+        {"numeric start 16777215 + offset 1", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":16777215,"
+         "\"offset\":1}}}]"},
+        {"numeric start 0 + offset -1", client_params,
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":0,"
+         "\"offset\":-1}}}]"},
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        expect_init_result(bad[i].params, bad[i].points, 0, bad[i].name);
+    }
+
+    /* Confirm LOG_ERROR is emitted on numeric start 16777216 rejection. */
+    protocol_adapter_t *log_a = slmp_adapter_create();
+    expect(log_a != NULL, "log_a create");
+    if (log_a) {
+        int saved = -1;
+        FILE *tmp = NULL;
+        char logbuf[2048];
+        expect(capture_begin(&saved, &tmp) == 0, "capture stderr");
+        int lrc = log_a->init(log_a, client_params, bad[0].points);
+        capture_end(saved, tmp, logbuf, sizeof(logbuf));
+        expect(lrc != 0 && strstr(logbuf, "[ERROR][slmp]") != NULL,
+               "numeric start 16777216 logs LOG_ERROR");
+        log_a->destroy(log_a);
+    }
+
+    const struct {
+        const char *name;
+        const char *points;
+    } good[] = {
+        {"numeric start 0",
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":0}}}]"},
+        {"numeric start 16777215",
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":16777215}}}]"},
+        {"numeric start 16777214 + offset 1",
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":16777214,"
+         "\"offset\":1}}}]"},
+        {"string start D16777215",
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"start\":\"D16777215\"}}}]"},
+        {"string start WFFFFFF",
+         "[{\"name\":\"p\",\"access\":\"write\",\"data_type\":\"uint16\","
+         "\"address\":{\"slmp\":{\"start\":\"WFFFFFF\"}}}]"},
+    };
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+        expect_init_result(client_params, good[i].points, 1, good[i].name);
+    }
+}
+
 int main(void)
 {
     test_codec_helpers();
     test_adapter_mapping();
+    test_head_24bit_bounds();
     if (g_fail) {
         fprintf(stderr, "test_slmp_adapter: FAILED\n");
         return 1;
