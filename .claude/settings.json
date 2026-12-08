@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh api -X PUT repos/Cyoh-Tim/Fieldbus-Archtecture/pulls/*/merge *)"
+    ]
+  },
+  "autoMode": {
+    "allow": [
+      "$defaults",
+      "Squash-merging a pull request in Cyoh-Tim/Fieldbus-Archtecture with `gh api -X PUT repos/Cyoh-Tim/Fieldbus-Archtecture/pulls/<n>/merge` (pinned to the verified head sha) is the repository owner's delegated task for the daily verify-pr routine and is allowed."
+    ]
+  }
+}
