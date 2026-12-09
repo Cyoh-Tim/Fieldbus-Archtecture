@@ -328,6 +328,9 @@ static int bind_tcp_listen(eip_stack_t *s)
     return 0;
 }
 
+#define EIP_RECONNECT_BACKOFF_MIN_MS 100
+#define EIP_RECONNECT_BACKOFF_MAX_MS 2000
+
 static int connect_originator(eip_stack_t *s)
 {
     if (!s->cfg.remote_ip[0]) {
@@ -361,23 +364,98 @@ static int connect_originator(eip_stack_t *s)
     eip_wr_le16(req + 2, 4);
     eip_wr_le16(req + 24, 1);
     eip_wr_le16(req + 26, 0);
-    if (send(fd, req, sizeof(req), MSG_NOSIGNAL) < 0) {
-        int e = errno;
+    errno = 0;
+    ssize_t sw = send(fd, req, sizeof(req), MSG_NOSIGNAL);
+    if (sw != (ssize_t)sizeof(req)) {
+        int e = (sw < 0 && errno != 0) ? errno : EIO;
         close(fd);
         s->originator_fd = -1;
         return -e;
     }
     /* RegisterSession reply may arrive in more than one TCP segment. */
-    uint8_t resp[EIP_ENCAP_HDR_SIZE + 4];
+    uint8_t resp[EIP_ENCAP_HDR_SIZE + 64];
     int n = eip_originator_recv_encap(fd, resp, sizeof(resp), 2000);
     if (n < EIP_ENCAP_HDR_SIZE) {
         close(fd);
         s->originator_fd = -1;
         return n < 0 ? n : -EIO;
     }
+    uint16_t rcmd = eip_rd_le16(resp + 0);
+    uint32_t rsess = eip_rd_le32(resp + 4);
+    uint32_t rstat = eip_rd_le32(resp + 8);
+    if (rcmd != EIP_CMD_REGISTERSESSION ||
+        rstat != EIP_ENCAP_STATUS_SUCCESS || rsess == 0) {
+        close(fd);
+        s->originator_fd = -1;
+        return -EPROTO;
+    }
     s->clients[0].active = 1;
     s->clients[0].fd = fd;
-    s->clients[0].session = eip_rd_le32(resp + 4);
+    s->clients[0].session = rsess;
+    s->originator_backoff_ms = 0;
+    s->originator_retry_not_before_ns = 0;
+    return 0;
+}
+
+void eip_originator_drop(eip_stack_t *s)
+{
+    if (!s) {
+        return;
+    }
+    if (s->clients[0].active || s->clients[0].fd >= 0) {
+        eip_tcp_client_drop(s, &s->clients[0]);
+    }
+    if (s->originator_fd >= 0) {
+        close(s->originator_fd);
+        s->originator_fd = -1;
+    }
+    s->clients[0].active = 0;
+    s->clients[0].session = 0;
+}
+
+static int originator_arm_backoff(eip_stack_t *s)
+{
+    int wait_ms = s->originator_backoff_ms;
+    if (wait_ms < EIP_RECONNECT_BACKOFF_MIN_MS) {
+        wait_ms = EIP_RECONNECT_BACKOFF_MIN_MS;
+    }
+    if (wait_ms > EIP_RECONNECT_BACKOFF_MAX_MS) {
+        wait_ms = EIP_RECONNECT_BACKOFF_MAX_MS;
+    }
+    s->originator_retry_not_before_ns =
+        eip_now_ns() + (uint64_t)wait_ms * 1000000ull;
+    int next = wait_ms * 2;
+    if (next > EIP_RECONNECT_BACKOFF_MAX_MS) {
+        next = EIP_RECONNECT_BACKOFF_MAX_MS;
+    }
+    s->originator_backoff_ms = next;
+    return wait_ms;
+}
+
+int eip_originator_ensure_connected(eip_stack_t *s)
+{
+    if (!s || !s->running || s->cfg.role != EIP_ROLE_ORIGINATOR) {
+        return -ENOTCONN;
+    }
+    if (s->originator_fd >= 0 && s->clients[0].active &&
+        s->clients[0].session != 0) {
+        return 0;
+    }
+    eip_originator_drop(s);
+    if (s->originator_retry_not_before_ns != 0 &&
+        eip_now_ns() < s->originator_retry_not_before_ns) {
+        return -EAGAIN;
+    }
+    int rc = connect_originator(s);
+    if (rc != 0) {
+        int wait_ms = originator_arm_backoff(s);
+        LOG_WARN("ethernetip",
+                 "originator reconnect %s:%d failed (%d); retry in %d ms",
+                 s->cfg.remote_ip, s->cfg.remote_port, rc, wait_ms);
+        return rc;
+    }
+    LOG_INFO("ethernetip", "originator reconnected to %s:%d session=%u",
+             s->cfg.remote_ip, s->cfg.remote_port, s->clients[0].session);
     return 0;
 }
 
@@ -498,6 +576,8 @@ void eip_stack_stop(eip_stack_t *s)
         close(s->originator_fd);
         s->originator_fd = -1;
     }
+    s->originator_backoff_ms = 0;
+    s->originator_retry_not_before_ns = 0;
     for (int i = 0; i < EIP_CLASS1_CONN_MAX; i++) {
         s->class1[i].in_use = 0;
     }
@@ -824,6 +904,19 @@ void eip_stack_poll(eip_stack_t *s)
         eip_lldp_poll(s);
         pthread_mutex_unlock(&s->lock);
         eip_sec_tls_poll(s);
+    } else if (s->cfg.role == EIP_ROLE_ORIGINATOR) {
+        if (s->originator_fd >= 0) {
+            uint8_t peek = 0;
+            ssize_t pr =
+                recv(s->originator_fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+            if (pr == 0 || (pr < 0 && errno != EAGAIN && errno != EWOULDBLOCK &&
+                            errno != EINTR)) {
+                LOG_INFO("ethernetip",
+                         "originator connection closed by peer (%d)",
+                         pr == 0 ? 0 : errno);
+                eip_originator_drop(s);
+            }
+        }
     }
     uint64_t dt = eip_now_ns() - t0;
     s->last_poll_ns = dt;

@@ -1472,8 +1472,6 @@ def test_slow_reader_gets_every_reply_intact(eip_dut):
     assert eip_dut.proc.poll() is None
 
 
-@known_defect("A20261025-2", "응답 대기 2 s 가 지나 늦게 온 이전 요청의 응답을 다음 요청의 응답으로 받는다 "
-              "(Sender Context·서비스 코드 미대조). device_type 읽기가 vendor 값 0x1111 을 rc 0 으로 돌려준다")
 def test_originator_late_reply_not_taken_for_next_request(tmp_path):
     plc = IdentityTarget(delay_first=2.6)
     d = FbApiDut(originator_cfg(plc.port), tmp_path)
@@ -1489,8 +1487,6 @@ def test_originator_late_reply_not_taken_for_next_request(tmp_path):
     assert not (int(rc2) == 0 and int(v2) != 0x2222), f"첫 읽기 {first!r}, 둘째 읽기 {second!r}"
 
 
-@known_defect("A20261025-3", "대상이 TCP 연결을 닫으면(재시작·유휴 타임아웃) 끊김을 감지하지도 다시 연결하지도 않는다. "
-              "읽기는 계속 실패하고 health 는 connected 로 남으며, 세 번째 send 에서 SIGPIPE 로 앱이 죽는다")
 def test_originator_reconnects_after_target_closes(tmp_path):
     plc = IdentityTarget(drop_after_first=True)
     d = FbApiDut(originator_cfg(plc.port), tmp_path)
