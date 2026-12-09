@@ -442,8 +442,6 @@ def test_client_stack_reads_high_device_numbers(args, expect):
 
 # 3E 선두 디바이스 번호는 3바이트(0~0xFFFFFF)다. pymcprotocol 은 그보다 큰 번호를 인코딩하지 못한다 (OverflowError).
 # 큰 번호를 24비트로 잘라 보내면 다른 디바이스(0x1000005 → 5)를 조용히 읽는다. 판정: 요청이 실패로 끝나야 한다.
-@known_defect("A20261019-1", "클라이언트가 0xFFFFFF 를 넘는 선두 번호를 24비트로 잘라 보낸다 (D0x1000005 요청이 D5 를 읽고 rc 0). "
-              "사양 3바이트 범위 밖은 거절")
 def test_client_head_above_24bit_rejected():
     plc = SpecPlc()
     try:

@@ -558,11 +558,28 @@ static int encode_subheader(const slmp_cfg_t *cfg, uint16_t data_len,
     return 11;
 }
 
+static int check_3e_head_range(const slmp_range_t *range)
+{
+    if (range->addr.head > 0xFFFFFFu) {
+        return -ERANGE;
+    }
+    if (range->quantity > 0 &&
+        (uint64_t)range->addr.head + (uint64_t)range->quantity - 1ull >
+            0xFFFFFFull) {
+        return -ERANGE;
+    }
+    return 0;
+}
+
 int slmp_encode_batch_read(const slmp_cfg_t *cfg, const slmp_range_t *range,
                            uint8_t *out, size_t out_cap, size_t *out_len)
 {
     if (!cfg || !range || !out || !out_len) {
         return -EINVAL;
+    }
+    int rrc = check_3e_head_range(range);
+    if (rrc != 0) {
+        return rrc;
     }
     /* monitoring(2)+cmd(2)+sub(2)+dev(4)+qty(2) = 12 */
     const uint16_t data_len = 12;
@@ -631,6 +648,13 @@ int slmp_encode_batch_write(const slmp_cfg_t *cfg, const slmp_range_t *range,
     size_t wire_len = bit ? bit_wire_len(range->quantity) : api_len;
     if (raw_len < api_len || (api_len > 0 && !raw)) {
         return -EINVAL;
+    }
+    int rrc = check_3e_head_range(range);
+    if (rrc != 0) {
+        return rrc;
+    }
+    if (wire_len > (size_t)UINT16_MAX - 12u) {
+        return -ENOSPC;
     }
     uint16_t data_len = (uint16_t)(12 + wire_len);
     if (out_cap < (size_t)9 + data_len) {
@@ -1008,37 +1032,47 @@ int slmp_stack_client_batch_write(slmp_stack_t *s, const slmp_range_t *range,
     if (!s || !range || !raw) {
         return -EINVAL;
     }
-    /* Update the local cache when it can hold the address. A client still
-     * sends the remote request when the cache cannot (A20261011-3). A server
-     * stack has no remote peer: the cache result is the result. */
-    int cache_rc;
-    if (range->addr.unit == SLMP_ACCESS_BIT) {
-        cache_rc = slmp_stack_write_bits(s, range->addr.device_code,
-                                         range->addr.head, raw, range->quantity);
-    } else {
+    if (s->cfg.role != SLMP_ROLE_CLIENT) {
+        /* A server stack has no remote peer: the cache result is the
+         * result. */
+        if (range->addr.unit == SLMP_ACCESS_BIT) {
+            return slmp_stack_write_bits(s, range->addr.device_code,
+                                         range->addr.head, raw,
+                                         range->quantity);
+        }
         size_t need = (size_t)range->quantity * 2u;
         if (raw_len < need) {
             return -EINVAL;
         }
-        cache_rc = slmp_stack_write_bytes(s, range->addr.device_code,
-                                          range->addr.head, raw, need);
-    }
-    if (s->cfg.role != SLMP_ROLE_CLIENT) {
-        return cache_rc;
-    }
-    if (cache_rc == -EINVAL) {
-        return cache_rc;
-    }
-    if (cache_rc != 0) {
-        warn_client_cache(s, "batch_write", cache_rc, range);
+        return slmp_stack_write_bytes(s, range->addr.device_code,
+                                      range->addr.head, raw, need);
     }
 
+    if (range->quantity == 0) {
+        return -EINVAL;
+    }
     uint8_t req[SLMP_FRAME_MAX];
     size_t req_len = 0;
     int rc = slmp_encode_batch_write(&s->cfg, range, raw, raw_len, req,
                                      sizeof(req), &req_len);
     if (rc != 0) {
         return rc;
+    }
+
+    /* Update the local cache when it can hold the address. A client still
+     * sends the remote request when the cache cannot (A20261011-3). */
+    int cache_rc;
+    if (range->addr.unit == SLMP_ACCESS_BIT) {
+        cache_rc = slmp_stack_write_bits(s, range->addr.device_code,
+                                         range->addr.head, raw,
+                                         range->quantity);
+    } else {
+        size_t need = (size_t)range->quantity * 2u;
+        cache_rc = slmp_stack_write_bytes(s, range->addr.device_code,
+                                          range->addr.head, raw, need);
+    }
+    if (cache_rc != 0) {
+        warn_client_cache(s, "batch_write", cache_rc, range);
     }
     uint8_t resp[64];
     size_t resp_len = 0;

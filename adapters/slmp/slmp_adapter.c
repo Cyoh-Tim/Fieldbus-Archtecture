@@ -160,7 +160,8 @@ static int read_layout(const cJSON *obj, int *legacy, int *present)
  * and the value must fit in the 3-byte SLMP head (0xFFFFFF). */
 static int parse_device_number(const char *num, uint8_t code, uint32_t *head_out)
 {
-    if (!num || !num[0]) {
+    if (!num || !num[0] || num[0] == '-' || num[0] == '+' ||
+        isspace((unsigned char)num[0])) {
         return -EINVAL;
     }
     int base = 10;
@@ -236,7 +237,7 @@ static int prefix_eqi(const char *s, const char *prefix, size_t *len_out)
  * "B"+"BA0" → B 0xA0). Otherwise the whole start is the number
  * ("X"+"BA0" → X 0xBA0). */
 static int parse_device_head(const char *device_hint, const char *start_str,
-                             int start_num, int have_num, uint8_t *code_out,
+                             int64_t start_num, int have_num, uint8_t *code_out,
                              uint32_t *head_out, int *is_bit_out)
 {
     uint8_t code = SLMP_DEV_D;
@@ -287,6 +288,9 @@ static int parse_device_head(const char *device_hint, const char *start_str,
             return -EINVAL;
         }
     } else if (have_num) {
+        if (start_num < 0 || start_num > (int64_t)0xFFFFFFu) {
+            return -EINVAL;
+        }
         head = (uint32_t)start_num;
     }
 
@@ -473,23 +477,32 @@ static int parse_points(slmp_ctx_t *ctx, const char *points_json)
             dev = json_get_str(sa, "dev", "soft_device");
         }
 
-        int have_num = 0;
-        int start_num =
-            json_get_int(sa, "start", "address", "head", 0, &have_num);
-        if (!have_num) {
-            start_num = json_get_int(sa, "addr", "register", NULL, 0, &have_num);
-        }
         const char *start_str = NULL;
-        const cJSON *st = cJSON_GetObjectItemCaseSensitive(sa, "start");
-        if (!cJSON_IsString(st)) {
-            st = cJSON_GetObjectItemCaseSensitive(sa, "address");
-        }
-        if (!cJSON_IsString(st)) {
-            st = cJSON_GetObjectItemCaseSensitive(sa, "head");
-        }
-        if (cJSON_IsString(st)) {
-            start_str = st->valuestring;
-            have_num = 0;
+        int have_num = 0;
+        int64_t start_num = 0;
+        static const char *const start_keys[] = {"start", "address", "head",
+                                                 "addr", "register"};
+        for (size_t i = 0; i < sizeof(start_keys) / sizeof(start_keys[0]); i++) {
+            const cJSON *st =
+                cJSON_GetObjectItemCaseSensitive(sa, start_keys[i]);
+            if (cJSON_IsString(st)) {
+                start_str = st->valuestring;
+                break;
+            }
+            if (cJSON_IsNumber(st)) {
+                double d = st->valuedouble;
+                if (!isfinite(d) || floor(d) != d || d < 0.0 ||
+                    d > (double)0xFFFFFFu) {
+                    LOG_ERROR("slmp",
+                              "point %s start 범위 오류 (0..0xFFFFFF)",
+                              pt->name);
+                    cJSON_Delete(arr);
+                    return -EINVAL;
+                }
+                start_num = (int64_t)d;
+                have_num = 1;
+                break;
+            }
         }
 
         if (parse_device_head(dev, start_str, start_num, have_num,
@@ -500,9 +513,47 @@ static int parse_points(slmp_ctx_t *ctx, const char *points_json)
             return -EINVAL;
         }
 
-        int off = json_get_int(sa, "offset", "reg_offset", NULL, 0, &found);
-        if (found && off != 0) {
-            pt->start += (uint32_t)off;
+        static const char *const off_keys[] = {"offset", "reg_offset"};
+        for (size_t i = 0; i < sizeof(off_keys) / sizeof(off_keys[0]); i++) {
+            const cJSON *oit =
+                cJSON_GetObjectItemCaseSensitive(sa, off_keys[i]);
+            if (!oit) {
+                continue;
+            }
+            int64_t off = 0;
+            if (cJSON_IsNumber(oit)) {
+                double d = oit->valuedouble;
+                if (!isfinite(d) || floor(d) != d ||
+                    d < -(double)0x1000000u || d > (double)0x1000000u) {
+                    LOG_ERROR("slmp", "point %s offset 범위 오류", pt->name);
+                    cJSON_Delete(arr);
+                    return -EINVAL;
+                }
+                off = (int64_t)d;
+            } else if (cJSON_IsString(oit) && oit->valuestring) {
+                char *end = NULL;
+                errno = 0;
+                long long v = strtoll(oit->valuestring, &end, 0);
+                if (end == oit->valuestring || !end || *end || errno != 0 ||
+                    v < -(long long)0x1000000 || v > (long long)0x1000000) {
+                    LOG_ERROR("slmp", "point %s offset 파싱 실패", pt->name);
+                    cJSON_Delete(arr);
+                    return -EINVAL;
+                }
+                off = (int64_t)v;
+            } else {
+                break;
+            }
+            int64_t adj = (int64_t)pt->start + off;
+            if (adj < 0 || adj > (int64_t)0xFFFFFFu) {
+                LOG_ERROR("slmp",
+                          "point %s 주소 오프셋 범위 초과 (0..0xFFFFFF)",
+                          pt->name);
+                cJSON_Delete(arr);
+                return -EINVAL;
+            }
+            pt->start = (uint32_t)adj;
+            break;
         }
 
         pt->byte_offset = (size_t)json_get_int(sa, "byte_offset", "byteOffset",
