@@ -1627,3 +1627,138 @@ def test_set_read_only_standard_object_attribute_not_settable(sess, cls, inst, a
 def test_eip_security_object_not_misrepresented(sess):
     rsp = sess.cip(mr(0x0E, 0x5E, 1, 1))
     assert rsp[2] != 0x00 or len(reply_data(rsp)) == 1, f"class 0x5E attr 1 {rsp.hex()}"
+
+
+# ---------------------------------------------------------------- 큐 80 선행 (T11-5 후속: 멀티캐스트 T→O·Input Only·Listen Only)
+# 담당자 결정 2026-12-09 (#278): heartbeat connection point Input Only 152 (0x98), Listen Only 153 (0x99),
+# P2P 생산자만 있을 때 Listen Only 는 0x0119, Identity Owned 비트는 Exclusive Owner 가 있을 때만,
+# TCP/IP attr 8·9 는 Get. 그 밖의 기대값 근거는 OpENer fb90c99 (독립 구현):
+#   appcontype.c:127-176 (O→T connection point 로 EO → Input Only → Listen Only 판정), :292-300 (0x0119)
+#   cipioconnection.c:153-181 (heartbeat O→T 크기 = 순번 2, 그 밖은 0x0127), :188-232 (공유 불일치 RPI 0x0112),
+#                     :478-541 (응답 CPF 0x8001 Sockaddr Info T→O, 같은 Assembly 공유 시 같은 생산 ID), :707-768 (소유 연결 종료 시 Listen Only 종료)
+#   ciptcpipinterface.c:697-715 (CIP Vol 2 3-5.3: 239.192.1.0 + ((host_id - 1) & 0x3FF) << 5), :83 (TTL 1)
+#   Wireshark packet-enip.c:3001-3002 (TCP/IP attr 8 TTL Value, attr 9 Multicast Configuration)
+# 스택 코드를 참조하지 않는다.
+HB_INPUT_ONLY, HB_LISTEN_ONLY = 152, 153
+MCAST_BASE = struct.unpack(">I", socket.inet_aton("239.192.1.0"))[0]
+Q80 = "T11-5 후속"
+
+
+def q80_path(consumed: int) -> bytes:
+    return bytes([0x20, 0x04, 0x24, CFG_ASM, 0x2C, consumed, 0x2C, IN_ASM])
+
+
+def fo_q80(serial: int, *, consumed=OUT_ASM, o2t_size=OUT_SIZE + 2, t2o_mcast=False, rpi=20000, mult=7) -> bytes:
+    """fo_ex 와 같은 형식에 T→O 연결 형식(멀티캐스트 01 / P2P 10)만 고른다. 멀티캐스트 T→O ID 는 Target 이 정한다."""
+    path = q80_path(consumed)
+    body = struct.pack(
+        "<BBIIHHIB3sIHIHB",
+        0x0A, 0x0E, 0, 0 if t2o_mcast else (0x7E000000 | serial), serial, ORIG_VENDOR, ORIG_SERIAL,
+        mult, b"\0\0\0", rpi, ncp(o2t_size), rpi, ncp(IN_SIZE + 2, p2p=not t2o_mcast), 0x01,
+    ) + bytes([len(path) // 2]) + path
+    return bytes([0x54, 0x02, 0x20, 0x06, 0x24, 0x01]) + body
+
+
+def cip_items(sess: Session, req: bytes):
+    """SendRRData → (MR 응답, {CPF 항목 타입: 데이터})."""
+    sess.sock.sendall(encap(0x006F, send_rr(req), sess.handle))
+    data = sess._recv()[24 + 6:]
+    count = struct.unpack_from("<H", data, 0)[0]
+    off, items = 2, {}
+    for _ in range(count):
+        typ, ln = struct.unpack_from("<HH", data, off)
+        items[typ] = data[off + 4: off + 4 + ln]
+        off += 4 + ln
+    return items[0x00B2], items
+
+
+def mcast_addr_ok(addr: int) -> bool:
+    return MCAST_BASE <= addr <= MCAST_BASE + (0x3FF << 5) and (addr - MCAST_BASE) % 32 == 0
+
+
+@known_defect(Q80, "Input Only (O→T heartbeat 152, 크기 2 = 순번만) 를 지원하지 않는다")
+def test_input_only_heartbeat_connection_accepted(sess):
+    rsp = sess.cip(fo_q80(next(_serial), consumed=HB_INPUT_ONLY, o2t_size=2))
+    assert rsp[0] == 0xD4 and rsp[2] == 0x00, rsp.hex()
+
+
+@known_defect(Q80, "heartbeat O→T 크기 0 을 0x0127 (Invalid O→T size) 로 거절하지 않는다")
+def test_input_only_heartbeat_size_zero_rejected(sess):
+    rsp = sess.cip(fo_q80(next(_serial), consumed=HB_INPUT_ONLY, o2t_size=0))
+    assert rsp[0] == 0xD4 and rsp[2] == 0x01 and ext_status(rsp) == 0x0127, rsp.hex()
+
+
+@known_defect(Q80, "생산자 없는 Listen Only (O→T heartbeat 153) 를 0x0119 (Non-listen only connection not opened) 로 거절하지 않는다")
+def test_listen_only_without_producer_rejected(sess):
+    rsp = sess.cip(fo_q80(next(_serial), consumed=HB_LISTEN_ONLY, o2t_size=2, t2o_mcast=True))
+    assert rsp[0] == 0xD4 and rsp[2] == 0x01 and ext_status(rsp) == 0x0119, rsp.hex()
+
+
+@known_defect(Q80, "P2P 생산자만 있을 때 Listen Only 를 0x0119 로 거절하지 않는다 (담당자 결정 2026-12-09)")
+def test_listen_only_with_only_p2p_producer_rejected(sess):
+    eo = sess.cip(fo_q80(next(_serial)))
+    assert eo[2] == 0x00, f"P2P Exclusive Owner 실패 (전제): {eo.hex()}"
+    rsp = sess.cip(fo_q80(next(_serial), consumed=HB_LISTEN_ONLY, o2t_size=2, t2o_mcast=True))
+    assert rsp[0] == 0xD4 and rsp[2] == 0x01 and ext_status(rsp) == 0x0119, rsp.hex()
+
+
+@known_defect(Q80, "멀티캐스트 T→O 를 지원하지 않는다 (0x0124 로 거절). 성공 응답 CPF 에 0x8001 Sockaddr Info T→O "
+              "(AF_INET, 포트 2222, CIP Vol 2 기본 할당 239.192.1.0 + n×32) 가 있어야 한다")
+def test_multicast_t2o_sockaddr_info(sess):
+    rsp, items = cip_items(sess, fo_q80(next(_serial), t2o_mcast=True))
+    assert rsp[0] == 0xD4 and rsp[2] == 0x00, rsp.hex()
+    assert 0x8001 in items, f"0x8001 없음: {sorted(hex(t) for t in items)}"
+    fam, port, addr = struct.unpack_from(">HHI", items[0x8001], 0)
+    assert fam == 2 and port == 2222 and mcast_addr_ok(addr), items[0x8001].hex()
+
+
+@known_defect(Q80, "Listen Only 가 멀티캐스트 생산자를 공유하지 않는다 (같은 T→O Connection ID·그룹 주소여야 한다)")
+def test_listen_only_shares_multicast_producer(sess):
+    eo, eo_items = cip_items(sess, fo_q80(next(_serial), t2o_mcast=True))
+    assert eo[2] == 0x00, f"멀티캐스트 Exclusive Owner 실패 (전제): {eo.hex()}"
+    lo, lo_items = cip_items(sess, fo_q80(next(_serial), consumed=HB_LISTEN_ONLY, o2t_size=2, t2o_mcast=True))
+    assert lo[0] == 0xD4 and lo[2] == 0x00, lo.hex()
+    assert struct.unpack_from("<I", lo, 8)[0] == struct.unpack_from("<I", eo, 8)[0], (eo.hex(), lo.hex())
+    assert lo_items.get(0x8001) == eo_items.get(0x8001), (eo_items.get(0x8001), lo_items.get(0x8001))
+
+
+@known_defect(Q80, "멀티캐스트 생산자를 공유하려는 연결의 RPI 가 다르면 0x0112 (RPI not supported) 로 거절해야 한다")
+def test_multicast_share_rpi_mismatch_rejected(sess):
+    eo = sess.cip(fo_q80(next(_serial), t2o_mcast=True, rpi=20000))
+    assert eo[2] == 0x00, f"멀티캐스트 Exclusive Owner 실패 (전제): {eo.hex()}"
+    rsp = sess.cip(fo_q80(next(_serial), consumed=HB_LISTEN_ONLY, o2t_size=2, t2o_mcast=True, rpi=40000))
+    assert rsp[0] == 0xD4 and rsp[2] == 0x01 and ext_status(rsp) == 0x0112, rsp.hex()
+
+
+@known_defect(Q80, "생산자를 가진 마지막 비 Listen Only 연결이 닫히면 그 Assembly 의 Listen Only 도 닫혀야 한다")
+def test_listen_only_closed_with_last_owner(sess):
+    eo_serial, lo_serial = next(_serial), next(_serial)
+    eo = sess.cip(fo_q80(eo_serial, t2o_mcast=True))
+    assert eo[2] == 0x00, f"멀티캐스트 Exclusive Owner 실패 (전제): {eo.hex()}"
+    lo = sess.cip(fo_q80(lo_serial, consumed=HB_LISTEN_ONLY, o2t_size=2, t2o_mcast=True))
+    assert lo[2] == 0x00, f"Listen Only 실패 (전제): {lo.hex()}"
+    fc = sess.cip(forward_close(eo_serial, path=q80_path(OUT_ASM)))
+    assert fc[0] == 0xCE and fc[2] == 0x00, fc.hex()
+    again = sess.cip(fo_q80(lo_serial, consumed=HB_LISTEN_ONLY, o2t_size=2, t2o_mcast=True))
+    # 살아 있으면 같은 triad 는 0x0100 (중복). 닫혔으면 생산자가 없어 0x0119.
+    assert again[2] == 0x01 and ext_status(again) == 0x0119, again.hex()
+
+
+@known_defect(Q80, "Identity Status bit 0 (Owned) 는 Exclusive Owner 가 있을 때만 1 이다 — Input Only 만 열린 상태는 0 (담당자 결정 2026-12-09)")
+def test_identity_owned_bit_not_set_by_input_only(sess):
+    io = sess.cip(fo_q80(next(_serial), consumed=HB_INPUT_ONLY, o2t_size=2))
+    assert io[2] == 0x00, f"Input Only 실패 (전제): {io.hex()}"
+    st = sess.cip(mr(0x0E, 0x01, 1, 5))
+    assert st[2] == 0x00, st.hex()
+    assert struct.unpack_from("<H", reply_data(st), 0)[0] & 0x0001 == 0, st.hex()
+
+
+@known_defect(Q80, "TCP/IP Interface attr 8 (TTL Value, USINT 기본 1)·attr 9 (Multicast Configuration 8바이트) Get 을 지원하지 않는다")
+def test_tcpip_multicast_ttl_and_config_get(sess):
+    ttl = sess.cip(mr(0x0E, 0xF5, 1, 8))
+    assert ttl[2] == 0x00 and reply_data(ttl) == b"\x01", ttl.hex()
+    cfg = sess.cip(mr(0x0E, 0xF5, 1, 9))
+    assert cfg[2] == 0x00 and len(reply_data(cfg)) == 8, cfg.hex()
+    _alloc, _rsv, num, start = struct.unpack("<BBHI", reply_data(cfg))
+    start_be = struct.unpack(">I", struct.pack("<I", start))[0]
+    assert num >= 1 and (mcast_addr_ok(start) or mcast_addr_ok(start_be)), cfg.hex()
