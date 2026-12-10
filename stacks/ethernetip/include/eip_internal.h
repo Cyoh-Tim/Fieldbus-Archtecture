@@ -41,6 +41,12 @@ typedef struct {
     uint32_t originator_serial;
     uint8_t timeout_multiplier;
     uint8_t exclusive_owner; /* 1 = this connection owns the output assembly */
+    uint8_t conn_kind;       /* EIP_CONN_EO / EIP_CONN_INPUT_ONLY / EIP_CONN_LISTEN_ONLY */
+    uint8_t t2o_multicast;   /* 1 when T->O uses multicast */
+    uint8_t t2o_producer;    /* 1 when this slot emits T->O frames */
+    uint8_t t2o_fv;          /* T->O fixed/variable flag from NCP */
+    uint8_t t2o_prio;        /* T->O priority from NCP */
+    uint8_t transport;       /* transport type/trigger byte */
     uint8_t o2t_seen; /* 0 until an O->T refreshes the watchdog */
     uint32_t watchdog_us; /* derived close timeout */
     /* CPF: item count(2) + seq addr(12) + connected hdr(4) + seq(2) + data */
@@ -48,6 +54,10 @@ typedef struct {
     size_t last_produce_len;
     int produce_ready;
 } eip_class1_conn_t;
+
+#define EIP_CONN_EO          0u
+#define EIP_CONN_INPUT_ONLY  1u
+#define EIP_CONN_LISTEN_ONLY 2u
 
 typedef struct {
     int fd;
@@ -101,6 +111,9 @@ struct eip_stack {
     int rr_t2o_sockaddr;       /* 1 when CPF 0x8001 was present and valid */
     uint32_t rr_t2o_ip;
     uint16_t rr_t2o_port;
+    int rr_reply_t2o_sockaddr; /* 1 to append 0x8001 item to SendRRData reply */
+    uint32_t rr_reply_t2o_ip;
+    uint16_t rr_reply_t2o_port;
 
     eip_tcp_client_t clients[EIP_TCP_CLIENTS_MAX];
     eip_class1_conn_t class1[EIP_CLASS1_CONN_MAX];
@@ -213,6 +226,8 @@ int eip_cm_forward_close(eip_stack_t *s, const uint8_t *data, size_t len,
 int eip_io_handle_udp(eip_stack_t *s, const uint8_t *frame, size_t len,
                       uint32_t src_ip, uint16_t src_port);
 void eip_io_produce(eip_stack_t *s);
+uint32_t eip_multicast_addr(const eip_stack_t *s);
+void eip_class1_close_conn(eip_stack_t *s, eip_class1_conn_t *c);
 
 int eip_assembly_init(eip_stack_t *s);
 void eip_assembly_fini(eip_stack_t *s);
