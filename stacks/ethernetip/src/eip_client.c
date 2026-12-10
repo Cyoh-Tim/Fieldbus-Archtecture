@@ -11,17 +11,16 @@
 
 #include "logger.h"
 
-int eip_originator_recv_encap(int fd, uint8_t *buf, size_t cap, int timeout_ms)
+int eip_originator_recv_encap_until(int fd, uint8_t *buf, size_t cap,
+                                    uint64_t deadline_ns)
 {
-    uint64_t deadline;
     size_t got = 0;
     size_t need = EIP_ENCAP_HDR_SIZE;
     int header_done = 0;
 
-    if (!buf || fd < 0 || cap < EIP_ENCAP_HDR_SIZE || timeout_ms < 0) {
+    if (!buf || fd < 0 || cap < EIP_ENCAP_HDR_SIZE) {
         return -EINVAL;
     }
-    deadline = eip_now_ns() + (uint64_t)timeout_ms * 1000000ull;
     while (got < need) {
         fd_set rfds;
         struct timeval tv;
@@ -31,10 +30,10 @@ int eip_originator_recv_encap(int fd, uint8_t *buf, size_t cap, int timeout_ms)
         ssize_t n;
         size_t want;
 
-        if (now >= deadline) {
+        if (now >= deadline_ns) {
             return -ETIMEDOUT;
         }
-        rem_ns = deadline - now;
+        rem_ns = deadline_ns - now;
         tv.tv_sec = (time_t)(rem_ns / 1000000000ull);
         tv.tv_usec = (suseconds_t)((rem_ns % 1000000000ull) / 1000ull);
         if (tv.tv_sec == 0 && tv.tv_usec == 0) {
@@ -82,6 +81,15 @@ int eip_originator_recv_encap(int fd, uint8_t *buf, size_t cap, int timeout_ms)
     return (int)got;
 }
 
+int eip_originator_recv_encap(int fd, uint8_t *buf, size_t cap, int timeout_ms)
+{
+    if (timeout_ms < 0) {
+        return -EINVAL;
+    }
+    return eip_originator_recv_encap_until(
+        fd, buf, cap, eip_now_ns() + (uint64_t)timeout_ms * 1000000ull);
+}
+
 static int build_cia_path(uint8_t *path, size_t cap, size_t *used,
                           uint16_t class_id, uint16_t instance,
                           uint16_t attribute, int with_attr)
@@ -101,6 +109,35 @@ static int build_cia_path(uint8_t *path, size_t cap, size_t *used,
     return 0;
 }
 
+static void next_sender_ctx(eip_stack_t *s, uint8_t ctx[8])
+{
+    uint64_t seq = ++s->originator_ctx_seq;
+    if (seq == 0) {
+        seq = ++s->originator_ctx_seq;
+    }
+    eip_wr_le32(ctx + 0, (uint32_t)(seq & 0xffffffffu));
+    eip_wr_le32(ctx + 4, (uint32_t)(seq >> 32));
+}
+
+static int send_all_nosig(int fd, const uint8_t *buf, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -errno;
+        }
+        if (w == 0) {
+            return -EIO;
+        }
+        off += (size_t)w;
+    }
+    return 0;
+}
+
 static int originator_sendrr(eip_stack_t *s, const uint8_t *cip, size_t cip_len,
                              uint8_t *cip_resp, size_t cip_resp_cap,
                              size_t *cip_resp_len)
@@ -109,22 +146,24 @@ static int originator_sendrr(eip_stack_t *s, const uint8_t *cip, size_t cip_len,
     size_t mac_len = 0;
     uint8_t req[EIP_TCP_BUF_MAX];
     size_t off;
+    uint8_t ctx[8];
     uint8_t resp[EIP_TCP_BUF_MAX];
-    int n;
-    uint16_t body_len;
-    const uint8_t *body;
-    size_t boff;
-    uint16_t items;
     const uint8_t *payload = NULL;
     size_t payload_len = 0;
     size_t data_off;
     size_t copy;
+    uint8_t want_svc;
+    uint64_t deadline;
+    int rc;
 
-    if (!s || s->originator_fd < 0 || !s->clients[0].session) {
-        return -ENOTCONN;
+    if (!s || !cip || cip_len == 0) {
+        return -EINVAL;
     }
-    if (cip_len >= 1 && eip_sec_required(s) &&
-        eip_sec_service_needs_mac(cip[0])) {
+    rc = eip_originator_ensure_connected(s);
+    if (rc != 0) {
+        return rc;
+    }
+    if (eip_sec_required(s) && eip_sec_service_needs_mac(cip[0])) {
         mac_len = eip_sec_append_mac_item(s, s->clients[0].session, cip, cip_len,
                                           mac_item, sizeof(mac_item));
         if (mac_len == 0) {
@@ -160,56 +199,119 @@ static int originator_sendrr(eip_stack_t *s, const uint8_t *cip, size_t cip_len,
         off += mac_len;
     }
 
+    next_sender_ctx(s, ctx);
     memset(req, 0, EIP_ENCAP_HDR_SIZE);
     eip_wr_le16(req + 0, EIP_CMD_SENDRRDATA);
     eip_wr_le16(req + 2, (uint16_t)(off - EIP_ENCAP_HDR_SIZE));
     eip_wr_le32(req + 4, s->clients[0].session);
+    memcpy(req + 12, ctx, sizeof(ctx));
 
-    if (send(s->originator_fd, req, off, MSG_NOSIGNAL) < 0) {
-        int e = errno;
-        if ((e == EPIPE || e == ECONNRESET) &&
-            s->clients[0].fd == s->originator_fd) {
-            eip_tcp_client_drop(s, &s->clients[0]);
-        }
-        return -e;
+    rc = send_all_nosig(s->originator_fd, req, off);
+    if (rc != 0) {
+        eip_originator_drop(s);
+        return rc;
     }
 
-    n = eip_originator_recv_encap(s->originator_fd, resp, sizeof(resp), 2000);
-    if (n < EIP_ENCAP_HDR_SIZE) {
-        return n < 0 ? n : -EIO;
-    }
-    body_len = eip_rd_le16(resp + 2);
-    if ((size_t)n < (size_t)EIP_ENCAP_HDR_SIZE + (size_t)body_len) {
-        return -EIO;
-    }
-    body = resp + EIP_ENCAP_HDR_SIZE;
-    boff = 6; /* iface + timeout */
-    if (boff + 2 > body_len) {
-        return -EIO;
-    }
-    items = eip_rd_le16(body + boff);
-    boff += 2;
-    for (uint16_t i = 0; i < items; i++) {
-        uint16_t type;
-        uint16_t length;
-        if (boff + 4 > body_len) {
+    want_svc = (uint8_t)(cip[0] | CIP_SVC_REPLY);
+    deadline = eip_now_ns() + 2000ull * 1000000ull;
+
+    for (;;) {
+        int n;
+        uint16_t rcmd;
+        uint16_t body_len;
+        uint32_t rsess;
+        uint32_t rstat;
+        const uint8_t *body;
+        size_t boff;
+        uint16_t items;
+
+        n = eip_originator_recv_encap_until(s->originator_fd, resp,
+                                            sizeof(resp), deadline);
+        if (n < EIP_ENCAP_HDR_SIZE) {
+            eip_originator_drop(s);
+            return n < 0 ? n : -EIO;
+        }
+        rcmd = eip_rd_le16(resp + 0);
+        body_len = eip_rd_le16(resp + 2);
+        rsess = eip_rd_le32(resp + 4);
+        rstat = eip_rd_le32(resp + 8);
+        if ((size_t)n < (size_t)EIP_ENCAP_HDR_SIZE + (size_t)body_len) {
+            eip_originator_drop(s);
             return -EIO;
         }
-        type = eip_rd_le16(body + boff);
-        length = eip_rd_le16(body + boff + 2);
-        boff += 4;
-        if (boff + length > body_len) {
+        if (memcmp(resp + 12, ctx, sizeof(ctx)) != 0) {
+            LOG_WARN("ethernetip",
+                     "originator: Sender Context 불일치 응답 버림");
+            continue;
+        }
+        if (rcmd != EIP_CMD_SENDRRDATA) {
+            LOG_WARN("ethernetip",
+                     "originator: Command 0x%04x 불일치 응답 버림",
+                     (unsigned)rcmd);
+            continue;
+        }
+        if (rsess != s->clients[0].session) {
+            if (rstat == EIP_ENCAP_STATUS_INVALID_SESSION && rsess == 0) {
+                LOG_WARN("ethernetip",
+                         "originator: 세션 만료 응답 (status 0x%04x)",
+                         (unsigned)rstat);
+                eip_originator_drop(s);
+                return -EPROTO;
+            }
+            LOG_WARN("ethernetip",
+                     "originator: Session 0x%08x 불일치 응답 버림 (기대 0x%08x)",
+                     (unsigned)rsess, (unsigned)s->clients[0].session);
+            continue;
+        }
+        if (rstat != EIP_ENCAP_STATUS_SUCCESS) {
+            LOG_WARN("ethernetip",
+                     "originator: SendRRData encap status 0x%04x",
+                     (unsigned)rstat);
+            if (rstat == EIP_ENCAP_STATUS_INVALID_SESSION) {
+                eip_originator_drop(s);
+            }
+            return -EPROTO;
+        }
+
+        payload = NULL;
+        payload_len = 0;
+        body = resp + EIP_ENCAP_HDR_SIZE;
+        boff = 6; /* iface + timeout */
+        if (boff + 2 > body_len) {
             return -EIO;
         }
-        if (type == EIP_ITEM_UNCONNECTED_DATA) {
-            payload = body + boff;
-            payload_len = length;
+        items = eip_rd_le16(body + boff);
+        boff += 2;
+        for (uint16_t i = 0; i < items; i++) {
+            uint16_t type;
+            uint16_t length;
+            if (boff + 4 > body_len) {
+                return -EIO;
+            }
+            type = eip_rd_le16(body + boff);
+            length = eip_rd_le16(body + boff + 2);
+            boff += 4;
+            if (boff + length > body_len) {
+                return -EIO;
+            }
+            if (type == EIP_ITEM_UNCONNECTED_DATA) {
+                payload = body + boff;
+                payload_len = length;
+            }
+            boff += length;
         }
-        boff += length;
+        if (!payload || payload_len < 4) {
+            return -EIO;
+        }
+        if (payload[0] != want_svc) {
+            LOG_WARN("ethernetip",
+                     "originator: CIP 응답 서비스 0x%02x 불일치 버림 (기대 0x%02x)",
+                     (unsigned)payload[0], (unsigned)want_svc);
+            continue;
+        }
+        break;
     }
-    if (!payload || payload_len < 4) {
-        return -EIO;
-    }
+
     if (payload[2] != CIP_STATUS_SUCCESS) {
         return -EPROTO;
     }

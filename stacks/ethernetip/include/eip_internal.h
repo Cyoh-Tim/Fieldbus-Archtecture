@@ -84,6 +84,9 @@ struct eip_stack {
     int udp_fd;
     int udp_encap_fd; /* UDP on the encapsulation port (ListIdentity browse) */
     int originator_fd;
+    uint64_t originator_ctx_seq;
+    int originator_backoff_ms;
+    uint64_t originator_retry_not_before_ns;
     uint32_t bind_ip_host;   /* host order; 0 when listening on 0.0.0.0 */
     uint32_t encap_local_ip; /* host order; interface that received this encap */
     int running;
@@ -234,9 +237,13 @@ int eip_path_parse(const uint8_t *path, size_t path_bytes, uint16_t *class_id,
 uint64_t eip_now_ns(void);
 
 /* Read one encapsulation message, reassembling TCP segments until the
- * header length is satisfied. timeout_ms covers the whole read.
+ * header length is satisfied. timeout_ms / deadline_ns covers the whole read.
  * Returns the byte count, or a negative errno. */
 int eip_originator_recv_encap(int fd, uint8_t *buf, size_t cap, int timeout_ms);
+int eip_originator_recv_encap_until(int fd, uint8_t *buf, size_t cap,
+                                    uint64_t deadline_ns);
+void eip_originator_drop(eip_stack_t *s);
+int eip_originator_ensure_connected(eip_stack_t *s);
 
 /* CIP Vol 1: timeout = 4 * RPI * 2^N, N = 0..7. N = 0 is valid (4*RPI).
  * Forward Open rejects N > 7 with 0x0133. The shift stays capped so a
