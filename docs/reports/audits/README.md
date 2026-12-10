@@ -78,3 +78,4 @@
 | 2026-12-03 | EIP 입문서 후속 (11단계 제안 선별) | [20261203-eip-primer-followups.md](20261203-eip-primer-followups.md) | 148 (A20261203-1) | #261 제안. `docs/protocols/ethernetip.md` 낡은 서술 7곳 (문서만) |
 | 2026-12-06 | fuzz 장시간 캠페인 (일요일 감사, opus) + #269 제안 | [20261206-fuzz.md](20261206-fuzz.md) | 149 (A20261206-1, 문서) | 7개 하니스 × 600초 발견 없음. CI 제안: fuzz job `UBSAN_OPTIONS` 누락 (UB 가 나도 PASS), weekly 에 `fuzz_pn_snmp` 없음. 확인 필요: 패킷당 로그 속도 제한 없음, Modbus 예외 응답 `resp[8]` |
 | 2026-12-07 | 제안 선별 (11단계): EIP LLDP TTL 오버플로 + #272·#275 문서 | [20261207-proposals.md](20261207-proposals.md) | 150–151 (A20261207-1, -2) | #274 제안: `eip_lldp.c:74` signed overflow UB 재현, 곱 65535 초과 시 TTL 잘림, `fuzz` job 확률적 FAIL 원인. #272·#275 발견: 입문서 낡은 서술 4곳 (문서) |
+| 2026-12-09 | 큐 80 (T11-5 후속) 담당자 결정과 선행 오라클 | [20261209-q80-decisions.md](20261209-q80-decisions.md) | 80 (비고·오라클 표시 갱신) | #278 확인 요청 → 담당자 결정. 선행 오라클 `T11-5 후속` ×10 (main 에서 모두 FAIL 확인), 큐 86 표시 함께 삭제 허용 |
