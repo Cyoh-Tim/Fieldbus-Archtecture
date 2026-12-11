@@ -388,6 +388,9 @@ static void test_t12_4_iocr_offsets_and_blocks(void)
     ot[16] = 0x11; /* C_SDU[0], not the output object */
     ot[20] = 0xA5; /* C_SDU[4] = FrameOffset of (1,1) output */
     memset(ot + 21, 0xA5, 7);
+    pn_wr_be16(ot + 14 + 2 + 40, 1); /* CycleCounter */
+    ot[14 + 2 + 40 + 2] = (uint8_t)(PN_DATASTATUS_PRIMARY | PN_DATASTATUS_VALID |
+                                    PN_DATASTATUS_RUN | PN_DATASTATUS_NO_PROBLEM);
     expect(pn_stack_handle_eth(s, ot, sizeof(ot)) == 0, "t12-4 inject output");
     uint8_t got[8];
     memset(got, 0, sizeof(got));
