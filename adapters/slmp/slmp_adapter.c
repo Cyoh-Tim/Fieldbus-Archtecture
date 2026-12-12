@@ -38,6 +38,7 @@ typedef struct {
     double scale;
     double eng_offset;
     int apply_scale;
+    uint8_t client_wire[WIRE_CAP];
 } slmp_point_t;
 
 typedef struct {
@@ -864,35 +865,92 @@ static int write_map_window(slmp_ctx_t *ctx, const slmp_point_t *pt,
                                   need);
 }
 
-static int remote_sync_write(slmp_ctx_t *ctx, const slmp_point_t *pt)
+static void bitfield_from_words_be(const slmp_point_t *pt,
+                                   const uint8_t *words_be, size_t words_len,
+                                   uint8_t *wire, size_t wire_cap)
 {
-    if (ctx->role != SLMP_ROLE_CLIENT) {
-        return 0;
+    memset(wire, 0, wire_cap);
+    uint16_t nreg = pt->quantity < 4 ? pt->quantity : 4;
+    if ((size_t)nreg * 2u > words_len) {
+        nreg = (uint16_t)(words_len / 2u);
     }
-    slmp_range_t range = point_range(pt);
-    uint8_t wire[WIRE_CAP];
-    size_t need = map_window_bytes(pt);
-    if (need > sizeof(wire)) {
-        return -ENOSPC;
+    uint64_t word = 0;
+    for (uint16_t i = 0; i < nreg; i++) {
+        uint16_t r = (uint16_t)(((uint16_t)words_be[i * 2u] << 8) |
+                                words_be[i * 2u + 1u]);
+        word |= (uint64_t)r << (16u * i);
     }
-    int rc = read_map_window(ctx, pt, wire, sizeof(wire));
-    if (rc != 0) {
-        return rc;
+    uint64_t v = slmp_extract_bits(word, pt->bit, pt->bit_count);
+    if (pt->bit_count <= 8) {
+        if (wire_cap >= 1) {
+            wire[0] = (uint8_t)v;
+        }
+    } else if (pt->bit_count <= 16) {
+        if (wire_cap >= 2) {
+            wire[0] = (uint8_t)(v >> 8);
+            wire[1] = (uint8_t)v;
+        }
+    } else {
+        if (wire_cap >= 4) {
+            wire[0] = (uint8_t)(v >> 24);
+            wire[1] = (uint8_t)(v >> 16);
+            wire[2] = (uint8_t)(v >> 8);
+            wire[3] = (uint8_t)v;
+        }
     }
-    /* For bit-in-word, quantity already covers the word window */
-    return slmp_stack_client_batch_write(ctx->stack, &range, wire, need);
 }
 
-static int remote_sync_read(slmp_ctx_t *ctx, const slmp_point_t *pt)
+static void bitfield_into_words_be(const slmp_point_t *pt, const uint8_t *wire,
+                                   size_t wire_len, uint8_t *words_be,
+                                   size_t words_len)
+{
+    uint16_t nreg = pt->quantity < 4 ? pt->quantity : 4;
+    if ((size_t)nreg * 2u > words_len) {
+        nreg = (uint16_t)(words_len / 2u);
+    }
+    uint64_t word = 0;
+    for (uint16_t i = 0; i < nreg; i++) {
+        uint16_t r = (uint16_t)(((uint16_t)words_be[i * 2u] << 8) |
+                                words_be[i * 2u + 1u]);
+        word |= (uint64_t)r << (16u * i);
+    }
+    uint64_t v = 0;
+    if (pt->bit_count <= 8) {
+        v = wire_len ? wire[0] : 0;
+    } else if (pt->bit_count <= 16) {
+        v = ((uint64_t)(wire_len > 0 ? wire[0] : 0) << 8) |
+            (wire_len > 1 ? wire[1] : 0);
+    } else {
+        v = ((uint64_t)(wire_len > 0 ? wire[0] : 0) << 24) |
+            ((uint64_t)(wire_len > 1 ? wire[1] : 0) << 16) |
+            ((uint64_t)(wire_len > 2 ? wire[2] : 0) << 8) |
+            (wire_len > 3 ? wire[3] : 0);
+    }
+    word = slmp_insert_bits(word, pt->bit, pt->bit_count, v);
+    for (uint16_t i = 0; i < nreg; i++) {
+        uint16_t r = (uint16_t)((word >> (16u * i)) & 0xFFFFu);
+        words_be[i * 2u] = (uint8_t)(r >> 8);
+        words_be[i * 2u + 1u] = (uint8_t)(r & 0xFFu);
+    }
+}
+
+static int remote_read_raw(slmp_ctx_t *ctx, const slmp_point_t *pt,
+                           uint8_t *raw, size_t raw_cap, size_t *got_out)
 {
     if (ctx->role != SLMP_ROLE_CLIENT) {
+        if (got_out) {
+            *got_out = 0;
+        }
         return 0;
     }
     slmp_range_t range = point_range(pt);
-    uint8_t wire[WIRE_CAP];
     size_t got = 0;
-    return slmp_stack_client_batch_read(ctx->stack, &range, wire, sizeof(wire),
-                                        &got);
+    int rc = slmp_stack_client_batch_read(ctx->stack, &range, raw, raw_cap,
+                                          &got);
+    if (rc == 0 && got_out) {
+        *got_out = got;
+    }
+    return rc;
 }
 
 static void slmp_poll_cycle(protocol_adapter_t *self)
@@ -905,17 +963,28 @@ static void slmp_poll_cycle(protocol_adapter_t *self)
     if (ctx->role != SLMP_ROLE_CLIENT) {
         return;
     }
-    /* Cache PLC→sensor points (access=write from PLC perspective). */
+    /* Refresh PLC→sensor points (access=write from PLC perspective). */
     for (int i = 0; i < ctx->point_count; i++) {
         slmp_point_t *pt = &ctx->points[i];
         if (!access_is_plc_write(pt->access)) {
             continue;
         }
-        int rc = remote_sync_read(ctx, pt);
+        uint8_t raw[WIRE_CAP];
+        size_t got = 0;
+        int rc = remote_read_raw(ctx, pt, raw, sizeof(raw), &got);
         if (rc != 0) {
             snprintf(ctx->last_error, sizeof(ctx->last_error),
                      "poll %s failed (%d)", pt->name, rc);
             LOG_WARN("slmp", "%s", ctx->last_error);
+            continue;
+        }
+        size_t win = map_window_bytes(pt);
+        if (win <= sizeof(pt->client_wire)) {
+            if (pt->bit >= 0 && pt->unit == SLMP_ACCESS_WORD) {
+                bitfield_from_words_be(pt, raw, got, pt->client_wire, win);
+            } else if (got >= win) {
+                memcpy(pt->client_wire, raw, win);
+            }
         }
     }
 }
@@ -1012,17 +1081,39 @@ static int slmp_read_point(protocol_adapter_t *self, const char *point_name,
         return -ENOENT;
     }
 
-    if (ctx->role == SLMP_ROLE_CLIENT && access_is_plc_write(pt->access)) {
-        int rc = remote_sync_read(ctx, pt);
+    uint8_t wire[WIRE_CAP];
+    memset(wire, 0, sizeof(wire));
+    size_t win = map_window_bytes(pt);
+    if (win > sizeof(wire)) {
+        return -ENOSPC;
+    }
+
+    int rc = 0;
+    if (ctx->role == SLMP_ROLE_CLIENT) {
+        if (access_is_plc_write(pt->access)) {
+            uint8_t raw[WIRE_CAP];
+            size_t got = 0;
+            rc = remote_read_raw(ctx, pt, raw, sizeof(raw), &got);
+            if (rc != 0) {
+                return rc;
+            }
+            if (got < win) {
+                return -EIO;
+            }
+            if (pt->bit >= 0 && pt->unit == SLMP_ACCESS_WORD) {
+                bitfield_from_words_be(pt, raw, got, wire, win);
+            } else {
+                memcpy(wire, raw, win);
+            }
+            memcpy(pt->client_wire, wire, win);
+        } else {
+            memcpy(wire, pt->client_wire, win);
+        }
+    } else {
+        rc = read_map_window(ctx, pt, wire, sizeof(wire));
         if (rc != 0) {
             return rc;
         }
-    }
-
-    uint8_t wire[WIRE_CAP];
-    int rc = read_map_window(ctx, pt, wire, sizeof(wire));
-    if (rc != 0) {
-        return rc;
     }
 
     size_t n = pt->byte_len;
@@ -1030,7 +1121,7 @@ static int slmp_read_point(protocol_adapter_t *self, const char *point_name,
     if (!buf) {
         return -ENOMEM;
     }
-    rc = app_from_wire(pt, wire, map_window_bytes(pt), buf, n);
+    rc = app_from_wire(pt, wire, win, buf, n);
     if (rc != 0) {
         free(buf);
         return rc;
@@ -1123,28 +1214,51 @@ static int slmp_write_point(protocol_adapter_t *self, const char *point_name,
         memcpy(app, value->data, n);
     }
 
-    if (ctx->role == SLMP_ROLE_CLIENT && pt->bit >= 0 &&
-        pt->unit == SLMP_ACCESS_WORD) {
-        int rc = remote_sync_read(ctx, pt);
-        if (rc != 0) {
-            return rc;
-        }
-    }
-
     uint8_t wire[WIRE_CAP];
     int rc = wire_from_app(pt, app, app_len, wire, sizeof(wire));
     if (rc != 0) {
         return rc;
     }
-    rc = write_map_window(ctx, pt, wire, map_window_bytes(pt));
-    if (rc != 0) {
-        return rc;
+    size_t win = map_window_bytes(pt);
+    if (win > sizeof(wire)) {
+        return -ENOSPC;
     }
 
-    if (ctx->role == SLMP_ROLE_CLIENT && access_is_plc_read(pt->access)) {
-        return remote_sync_write(ctx, pt);
+    if (ctx->role == SLMP_ROLE_CLIENT) {
+        if (pt->bit >= 0 && pt->unit == SLMP_ACCESS_WORD) {
+            uint8_t rmw[WIRE_CAP];
+            size_t got = 0;
+            rc = remote_read_raw(ctx, pt, rmw, sizeof(rmw), &got);
+            if (rc != 0) {
+                return rc;
+            }
+            if (got < win) {
+                return -EIO;
+            }
+            bitfield_into_words_be(pt, wire, win, rmw, got);
+            if (access_is_plc_read(pt->access)) {
+                slmp_range_t range = point_range(pt);
+                rc = slmp_stack_client_batch_write(ctx->stack, &range, rmw,
+                                                   got);
+                if (rc != 0) {
+                    return rc;
+                }
+            }
+            memcpy(pt->client_wire, wire, win);
+            return 0;
+        }
+        if (access_is_plc_read(pt->access)) {
+            slmp_range_t range = point_range(pt);
+            rc = slmp_stack_client_batch_write(ctx->stack, &range, wire, win);
+            if (rc != 0) {
+                return rc;
+            }
+        }
+        memcpy(pt->client_wire, wire, win);
+        return 0;
     }
-    return 0;
+
+    return write_map_window(ctx, pt, wire, win);
 }
 
 static int slmp_health(protocol_adapter_t *self, int *connected, char *err_buf,
