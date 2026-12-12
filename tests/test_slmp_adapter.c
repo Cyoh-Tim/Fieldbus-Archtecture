@@ -1,10 +1,16 @@
 #include "slmp_adapter.h"
 #include "slmp_codec.h"
+#include "slmp_stack.h"
 
+#include <arpa/inet.h>
+#include <errno.h>
 #include <math.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static int g_fail;
@@ -293,11 +299,531 @@ static void test_head_24bit_bounds(void)
     }
 }
 
+static void wr_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static uint16_t rd_le16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t rd_le24(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+}
+
+static int sock_write_full(int fd, const uint8_t *buf, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int sock_read_full(int fd, uint8_t *buf, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = recv(fd, buf + off, len - off, 0);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+typedef struct {
+    uint16_t sub;
+    uint32_t head;
+    uint8_t dev;
+    uint16_t qty;
+    uint8_t data[16];
+    size_t dlen;
+} mock_write_t;
+
+typedef struct {
+    int used;
+    uint8_t dev;
+    uint32_t head;
+    uint16_t val;
+} mock_word_t;
+
+typedef struct {
+    int lfd;
+    pthread_mutex_t mu;
+    mock_write_t writes[64];
+    size_t nwrites;
+    mock_word_t words[32];
+} mock_plc_t;
+
+static void mock_plc_set_word(mock_plc_t *plc, uint8_t dev, uint32_t head,
+                              uint16_t val)
+{
+    pthread_mutex_lock(&plc->mu);
+    for (size_t i = 0; i < sizeof(plc->words) / sizeof(plc->words[0]); i++) {
+        if (plc->words[i].used && plc->words[i].dev == dev &&
+            plc->words[i].head == head) {
+            plc->words[i].val = val;
+            pthread_mutex_unlock(&plc->mu);
+            return;
+        }
+    }
+    for (size_t i = 0; i < sizeof(plc->words) / sizeof(plc->words[0]); i++) {
+        if (!plc->words[i].used) {
+            plc->words[i].used = 1;
+            plc->words[i].dev = dev;
+            plc->words[i].head = head;
+            plc->words[i].val = val;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&plc->mu);
+}
+
+static uint16_t mock_plc_get_word_locked(const mock_plc_t *plc, uint8_t dev,
+                                         uint32_t head)
+{
+    for (size_t i = 0; i < sizeof(plc->words) / sizeof(plc->words[0]); i++) {
+        if (plc->words[i].used && plc->words[i].dev == dev &&
+            plc->words[i].head == head) {
+            return plc->words[i].val;
+        }
+    }
+    return (uint16_t)((0x1000u + head) & 0xFFFFu);
+}
+
+static void *mock_plc_main(void *arg)
+{
+    mock_plc_t *plc = arg;
+    int fd = accept(plc->lfd, NULL, NULL);
+    if (fd < 0) {
+        return NULL;
+    }
+    for (;;) {
+        uint8_t hdr[9];
+        uint8_t body[256];
+        if (sock_read_full(fd, hdr, sizeof(hdr)) != 0) {
+            break;
+        }
+        uint16_t blen = rd_le16(hdr + 7);
+        if (blen < 12 || blen > sizeof(body) ||
+            sock_read_full(fd, body, blen) != 0) {
+            break;
+        }
+        uint16_t cmd = rd_le16(body + 2);
+        uint16_t sub = rd_le16(body + 4);
+        uint32_t head = rd_le24(body + 6);
+        uint8_t dev = body[9];
+        uint16_t qty = rd_le16(body + 10);
+
+        uint8_t resp[256];
+        memset(resp, 0, sizeof(resp));
+        wr_le16(resp, SLMP_SUBHEADER_RES_3E);
+        memcpy(resp + 2, hdr + 2, 5);
+
+        if (cmd == SLMP_CMD_BATCH_WRITE) {
+            if (head == 57005u || head == 57006u) {
+                wr_le16(resp + 7, 11);
+                wr_le16(resp + 9, SLMP_END_DEVICE);
+                memcpy(resp + 11, hdr + 2, 5);
+                memcpy(resp + 16, body + 2, 4);
+                if (sock_write_full(fd, resp, 20) != 0) {
+                    break;
+                }
+                continue;
+            }
+            size_t dlen = (size_t)blen - 12u;
+            pthread_mutex_lock(&plc->mu);
+            if (plc->nwrites < sizeof(plc->writes) / sizeof(plc->writes[0])) {
+                mock_write_t *w = &plc->writes[plc->nwrites++];
+                memset(w, 0, sizeof(*w));
+                w->sub = sub;
+                w->head = head;
+                w->dev = dev;
+                w->qty = qty;
+                w->dlen = dlen < sizeof(w->data) ? dlen : sizeof(w->data);
+                if (w->dlen > 0) {
+                    memcpy(w->data, body + 12, w->dlen);
+                }
+            }
+            if (sub == SLMP_SUB_WORD) {
+                for (uint16_t i = 0; i < qty && (size_t)i * 2u + 1u < dlen;
+                     i++) {
+                    uint16_t v = rd_le16(body + 12 + (size_t)i * 2u);
+                    size_t slot_idx = sizeof(plc->words) / sizeof(plc->words[0]);
+                    for (size_t j = 0;
+                         j < sizeof(plc->words) / sizeof(plc->words[0]); j++) {
+                        if (plc->words[j].used && plc->words[j].dev == dev &&
+                            plc->words[j].head == head + i) {
+                            slot_idx = j;
+                            break;
+                        }
+                        if (!plc->words[j].used &&
+                            slot_idx ==
+                                sizeof(plc->words) / sizeof(plc->words[0])) {
+                            slot_idx = j;
+                        }
+                    }
+                    if (slot_idx < sizeof(plc->words) / sizeof(plc->words[0])) {
+                        plc->words[slot_idx].used = 1;
+                        plc->words[slot_idx].dev = dev;
+                        plc->words[slot_idx].head = head + i;
+                        plc->words[slot_idx].val = v;
+                    }
+                }
+            }
+            pthread_mutex_unlock(&plc->mu);
+            wr_le16(resp + 7, 2);
+            wr_le16(resp + 9, SLMP_END_OK);
+            if (sock_write_full(fd, resp, 11) != 0) {
+                break;
+            }
+            continue;
+        }
+
+        if (cmd == SLMP_CMD_BATCH_READ && sub == SLMP_SUB_BIT) {
+            size_t plen = ((size_t)qty + 1u) / 2u;
+            if (11u + plen > sizeof(resp)) {
+                break;
+            }
+            wr_le16(resp + 7, (uint16_t)(2u + plen));
+            wr_le16(resp + 9, SLMP_END_OK);
+            for (uint16_t i = 0; i < qty; i++) {
+                if ((head + i) % 2u) {
+                    resp[11u + i / 2u] |= (i % 2u == 0) ? 0x10u : 0x01u;
+                }
+            }
+            if (sock_write_full(fd, resp, 11u + plen) != 0) {
+                break;
+            }
+            continue;
+        }
+
+        if (cmd == SLMP_CMD_BATCH_READ && sub == SLMP_SUB_WORD) {
+            size_t plen = (size_t)qty * 2u;
+            if (11u + plen > sizeof(resp)) {
+                break;
+            }
+            wr_le16(resp + 7, (uint16_t)(2u + plen));
+            wr_le16(resp + 9, SLMP_END_OK);
+            pthread_mutex_lock(&plc->mu);
+            for (uint16_t i = 0; i < qty; i++) {
+                uint16_t v = mock_plc_get_word_locked(plc, dev, head + i);
+                wr_le16(resp + 11u + (size_t)i * 2u, v);
+            }
+            pthread_mutex_unlock(&plc->mu);
+            if (sock_write_full(fd, resp, 11u + plen) != 0) {
+                break;
+            }
+            continue;
+        }
+
+        wr_le16(resp + 7, 2);
+        wr_le16(resp + 9, SLMP_END_CMD);
+        if (sock_write_full(fd, resp, 11) != 0) {
+            break;
+        }
+    }
+    close(fd);
+    return NULL;
+}
+
+static int mock_plc_start(mock_plc_t *plc, uint16_t *port)
+{
+    memset(plc, 0, sizeof(*plc));
+    pthread_mutex_init(&plc->mu, NULL);
+    plc->lfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (plc->lfd < 0) {
+        return -1;
+    }
+    int one = 1;
+    setsockopt(plc->lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(plc->lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+        listen(plc->lfd, 1) != 0) {
+        close(plc->lfd);
+        plc->lfd = -1;
+        return -1;
+    }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(plc->lfd, (struct sockaddr *)&addr, &alen) != 0) {
+        close(plc->lfd);
+        plc->lfd = -1;
+        return -1;
+    }
+    *port = ntohs(addr.sin_port);
+    return 0;
+}
+
+static void expect_client_u16(protocol_adapter_t *a, const char *name,
+                              uint16_t want)
+{
+    point_value_t pv = {0};
+    int rc = a->read_point(a, name, &pv);
+    uint16_t got = 0;
+    if (pv.data && pv.len >= 2) {
+        got = (uint16_t)(((uint16_t)pv.data[0] << 8) | pv.data[1]);
+    }
+    char msg[128];
+    snprintf(msg, sizeof(msg), "%s read u16 rc=%d len=%zu got=0x%04X want=0x%04X",
+             name, rc, pv.data ? pv.len : 0, got, want);
+    expect(rc == 0 && pv.data && pv.len >= 2 && got == want, msg);
+    free(pv.data);
+}
+
+static void expect_client_u8(protocol_adapter_t *a, const char *name,
+                             uint8_t want)
+{
+    point_value_t pv = {0};
+    int rc = a->read_point(a, name, &pv);
+    uint8_t got = (pv.data && pv.len >= 1) ? pv.data[0] : 0;
+    char msg[128];
+    snprintf(msg, sizeof(msg), "%s read u8 rc=%d len=%zu got=0x%02X want=0x%02X",
+             name, rc, pv.data ? pv.len : 0, got, want);
+    expect(rc == 0 && pv.data && pv.len >= 1 && got == want, msg);
+    free(pv.data);
+}
+
+static void test_client_out_of_map_boundary(void)
+{
+    mock_plc_t plc;
+    uint16_t port = 0;
+    expect(mock_plc_start(&plc, &port) == 0, "mock plc listen");
+    /* Seed MELSEC $MOV string "ABCD" at D5010..D5011 (low byte = earlier). */
+    mock_plc_set_word(&plc, SLMP_DEV_D, 5010, 0x4241u);
+    mock_plc_set_word(&plc, SLMP_DEV_D, 5011, 0x4443u);
+
+    pthread_t th;
+    expect(pthread_create(&th, NULL, mock_plc_main, &plc) == 0,
+           "mock plc thread");
+
+    char params[256];
+    snprintf(params, sizeof(params),
+             "{\"role\":\"client\",\"plc_ip\":\"127.0.0.1\",\"port\":%u,"
+             "\"monitoring_timer\":4,\"timeout_ms\":1000,\"frame\":\"3E\"}",
+             (unsigned)port);
+    const char *points =
+        "["
+        "{\"name\":\"d_in\",\"access\":\"write\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":4095}}},"
+        "{\"name\":\"d_out_in\",\"access\":\"read\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":4094}}},"
+        "{\"name\":\"d_hi\",\"access\":\"write\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":5000}}},"
+        "{\"name\":\"w_hi\",\"access\":\"write\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"W\",\"start\":\"1000\"}}},"
+        "{\"name\":\"zr_hi\",\"access\":\"write\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"ZR\",\"start\":100000}}},"
+        "{\"name\":\"m_word_hi\",\"access\":\"write\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"M\",\"start\":512,"
+        "\"unit\":\"word\"}}},"
+        "{\"name\":\"m_word_in\",\"access\":\"write\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"M\",\"start\":16,"
+        "\"unit\":\"word\"}}},"
+        "{\"name\":\"m_bit_hi\",\"access\":\"write\",\"data_type\":\"bool\","
+        "\"address\":{\"slmp\":{\"device_code\":\"M\",\"start\":8193,"
+        "\"unit\":\"bit\"}}},"
+        "{\"name\":\"m_bit_even\",\"access\":\"write\",\"data_type\":\"bool\","
+        "\"address\":{\"slmp\":{\"device_code\":\"M\",\"start\":8192,"
+        "\"unit\":\"bit\"}}},"
+        "{\"name\":\"d_bf_hi\",\"access\":\"write\",\"data_type\":\"uint8\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":5005,"
+        "\"bit\":4,\"bit_count\":4}}},"
+        "{\"name\":\"d_str_hi\",\"access\":\"write\",\"data_type\":\"string\","
+        "\"length\":4,\"address\":{\"slmp\":{\"device_code\":\"D\","
+        "\"start\":5010}}},"
+        "{\"name\":\"d_out_hi\",\"access\":\"read\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":5001}}},"
+        "{\"name\":\"m_word_out\",\"access\":\"read\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"M\",\"start\":512,"
+        "\"unit\":\"word\"}}},"
+        "{\"name\":\"m_bit_out\",\"access\":\"read\",\"data_type\":\"bool\","
+        "\"address\":{\"slmp\":{\"device_code\":\"M\",\"start\":8193,"
+        "\"unit\":\"bit\"}}},"
+        "{\"name\":\"d_bf_rw\",\"access\":\"readwrite\",\"data_type\":\"uint8\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":5020,"
+        "\"bit\":4,\"bit_count\":4}}},"
+        "{\"name\":\"d_bf_word\",\"access\":\"write\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":5020}}},"
+        "{\"name\":\"d_rw_hi\",\"access\":\"readwrite\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":5040}}},"
+        "{\"name\":\"d_rw_err\",\"access\":\"readwrite\","
+        "\"data_type\":\"uint16\",\"address\":{\"slmp\":{\"device_code\":\"D\","
+        "\"start\":57005}}},"
+        "{\"name\":\"d_ro_err\",\"access\":\"read\",\"data_type\":\"uint16\","
+        "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":57006}}}"
+        "]";
+
+    protocol_adapter_t *a = slmp_adapter_create();
+    expect(a != NULL, "client create");
+    if (!a) {
+        return;
+    }
+    expect(a->init(a, params, points) == 0, "client init");
+    if (a->connect(a) != 0) {
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(port);
+        if (c >= 0) {
+            connect(c, (struct sockaddr *)&addr, sizeof(addr));
+            close(c);
+        }
+        a->destroy(a);
+        pthread_join(th, NULL);
+        close(plc.lfd);
+        pthread_mutex_destroy(&plc.mu);
+        expect(0, "client connect");
+        return;
+    }
+
+    a->poll_cycle(a);
+    int connected = 0;
+    char errbuf[128] = {0};
+    expect(a->health(a, &connected, errbuf, sizeof(errbuf)) == 0 &&
+               connected == 1 && errbuf[0] == '\0',
+           "poll_cycle high addresses leaves health clean");
+
+    /* Control (inside local map) and out-of-map reads */
+    expect_client_u16(a, "d_in", 0x1FFFu);
+    expect_client_u16(a, "d_hi", 0x2388u);
+    expect_client_u16(a, "w_hi", 0x2000u);
+    expect_client_u16(a, "zr_hi", (uint16_t)((0x1000u + 100000u) & 0xFFFFu));
+    expect_client_u16(a, "m_word_hi", 0x1200u);
+    expect_client_u16(a, "m_word_in", 0x1010u);
+    expect_client_u8(a, "m_bit_hi", 1u);
+    expect_client_u8(a, "m_bit_even", 0u);
+    /* D5005 = 0x1000 + 5005 = 0x238D -> bits 4..7 = 0x8 */
+    expect_client_u8(a, "d_bf_hi", 0x8u);
+
+    {
+        point_value_t sr = {0};
+        int src = a->read_point(a, "d_str_hi", &sr);
+        expect(src == 0 && sr.data && sr.len == 4 &&
+                   memcmp(sr.data, "ABCD", 4) == 0,
+               "out-of-map string read");
+        free(sr.data);
+    }
+
+    /* Control and out-of-map writes */
+    uint8_t w1234[2] = {0x12, 0x34};
+    point_value_t pv_1234 = {.data = w1234, .len = 2};
+    expect(a->write_point(a, "d_out_in", &pv_1234) == 0, "write D4094");
+    expect_client_u16(a, "d_out_in", 0x1234u);
+
+    expect(a->write_point(a, "d_out_hi", &pv_1234) == 0, "write D5001");
+    expect_client_u16(a, "d_out_hi", 0x1234u);
+
+    uint8_t wcafe[2] = {0xCA, 0xFE};
+    point_value_t pv_cafe = {.data = wcafe, .len = 2};
+    expect(a->write_point(a, "m_word_out", &pv_cafe) == 0,
+           "write M512 word");
+
+    uint8_t bit1 = 1;
+    point_value_t pv_bit1 = {.data = &bit1, .len = 1};
+    expect(a->write_point(a, "m_bit_out", &pv_bit1) == 0, "write M8193 bit");
+
+    /* Out-of-map bitfield RMW: D5020 starts at 0x239C; replace nibble 4..7 -> 5 */
+    expect_client_u8(a, "d_bf_rw", 0x9u);
+    uint8_t nib5 = 0x5u;
+    point_value_t pv_nib5 = {.data = &nib5, .len = 1};
+    expect(a->write_point(a, "d_bf_rw", &pv_nib5) == 0, "write D5020 bitfield");
+    expect_client_u8(a, "d_bf_rw", 0x5u);
+    expect_client_u16(a, "d_bf_word", 0x235Cu);
+
+    /* readwrite syncs remotely on every read */
+    uint8_t w55aa[2] = {0x55, 0xAA};
+    point_value_t pv_55aa = {.data = w55aa, .len = 2};
+    expect(a->write_point(a, "d_rw_hi", &pv_55aa) == 0, "write D5040");
+    expect_client_u16(a, "d_rw_hi", 0x55AAu);
+    mock_plc_set_word(&plc, SLMP_DEV_D, 5040, 0x7788u);
+    expect_client_u16(a, "d_rw_hi", 0x7788u);
+
+    /* Failed write must not leave stale value in readwrite or read-only copy */
+    uint8_t w9999[2] = {0x99, 0x99};
+    point_value_t pv_9999 = {.data = w9999, .len = 2};
+    expect(a->write_point(a, "d_rw_err", &pv_9999) != 0,
+           "D57005 write returns error");
+    expect_client_u16(a, "d_rw_err", (uint16_t)((0x1000u + 57005u) & 0xFFFFu));
+    expect(a->write_point(a, "d_ro_err", &pv_9999) != 0,
+           "D57006 write returns error");
+    expect_client_u16(a, "d_ro_err", 0x0000u);
+
+    pthread_mutex_lock(&plc.mu);
+    expect(plc.nwrites == 6, "mock plc recorded 6 successful writes");
+    if (plc.nwrites >= 5) {
+        expect(plc.writes[0].sub == SLMP_SUB_WORD &&
+                   plc.writes[0].head == 4094 &&
+                   plc.writes[0].dev == SLMP_DEV_D &&
+                   plc.writes[0].data[0] == 0x34 &&
+                   plc.writes[0].data[1] == 0x12,
+               "wire D4094");
+        expect(plc.writes[1].sub == SLMP_SUB_WORD &&
+                   plc.writes[1].head == 5001 &&
+                   plc.writes[1].dev == SLMP_DEV_D &&
+                   plc.writes[1].data[0] == 0x34 &&
+                   plc.writes[1].data[1] == 0x12,
+               "wire D5001");
+        expect(plc.writes[2].sub == SLMP_SUB_WORD &&
+                   plc.writes[2].head == 512 &&
+                   plc.writes[2].dev == SLMP_DEV_M &&
+                   plc.writes[2].data[0] == 0xFE &&
+                   plc.writes[2].data[1] == 0xCA,
+               "wire M512 word");
+        expect(plc.writes[3].sub == SLMP_SUB_BIT &&
+                   plc.writes[3].head == 8193 &&
+                   plc.writes[3].dev == SLMP_DEV_M &&
+                   plc.writes[3].data[0] == 0x10,
+               "wire M8193 bit");
+        expect(plc.writes[4].sub == SLMP_SUB_WORD &&
+                   plc.writes[4].head == 5020 &&
+                   plc.writes[4].dev == SLMP_DEV_D &&
+                   plc.writes[4].data[0] == 0x5C &&
+                   plc.writes[4].data[1] == 0x23,
+               "wire D5020 RMW");
+    }
+    pthread_mutex_unlock(&plc.mu);
+
+    a->disconnect(a);
+    a->destroy(a);
+    pthread_join(th, NULL);
+    close(plc.lfd);
+    pthread_mutex_destroy(&plc.mu);
+}
+
 int main(void)
 {
     test_codec_helpers();
     test_adapter_mapping();
     test_head_24bit_bounds();
+    test_client_out_of_map_boundary();
     if (g_fail) {
         fprintf(stderr, "test_slmp_adapter: FAILED\n");
         return 1;
