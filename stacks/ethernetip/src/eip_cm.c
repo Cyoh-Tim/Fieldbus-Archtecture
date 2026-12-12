@@ -137,6 +137,22 @@ static unsigned ncp_conn_type(uint32_t net_params, int large)
     return (unsigned)((net_params >> 13) & 3u);
 }
 
+static unsigned ncp_fv(uint32_t net_params, int large)
+{
+    if (large) {
+        return (unsigned)((net_params >> 25) & 1u);
+    }
+    return (unsigned)((net_params >> 9) & 1u);
+}
+
+static unsigned ncp_prio(uint32_t net_params, int large)
+{
+    if (large) {
+        return (unsigned)((net_params >> 26) & 3u);
+    }
+    return (unsigned)((net_params >> 10) & 3u);
+}
+
 /* Class 1 size is assembly data plus a 2-byte sequence, and O->T may add
  * the 4-byte Run/Idle header (data+6). T->O stays modeless (data or data+2).
  */
@@ -216,6 +232,19 @@ static int exclusive_owner_active(const eip_stack_t *s)
     return 0;
 }
 
+/* Active non-Listen-Only multicast T->O producer for shared produced assembly. */
+static eip_class1_conn_t *find_mcast_producer(eip_stack_t *s)
+{
+    for (int i = 0; i < EIP_CLASS1_CONN_MAX; i++) {
+        eip_class1_conn_t *c = &s->class1[i];
+        if (c->in_use && c->t2o_multicast && c->t2o_producer &&
+            c->conn_kind != EIP_CONN_LISTEN_ONLY) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
 /* Format-4 electronic key (ethernetip.md 5.6.6). 0 skips vendor, device
  * type, or product code. Major 0 with the compatibility bit clear skips
  * the revision check. Minor 0 in that mode skips the minor only.
@@ -259,56 +288,98 @@ static int ekey_check(const eip_stack_t *s, const uint8_t *key, uint16_t *ext)
     return -1;
 }
 
-/* Exclusive-owner path: Assembly class + config inst + O->T + T->O points.
- * An optional Electronic Key (0x34) is checked. A Simple Data Segment
- * (0x80) is configuration data; *cfg_data / *cfg_len receive the last one.
- * *ext is set when the failure is a key or a segment, not a short path.
+/* Position-based path validation (A20261018-3 + Q80):
+ * Optional Port (0x01) / Electronic Key (0x34) / Data (0x80) segments plus
+ * Class 0x04 -> [Config Instance (0x24/0x25)] -> Consumed CP (0x2C/0x2D)
+ * -> Produced CP (0x2C/0x2D).
  */
-static int parse_fo_path(eip_stack_t *s, const uint8_t *path, size_t path_bytes,
-                         uint16_t *insts, int *n_insts, int insts_cap,
-                         uint16_t *ext, const uint8_t **cfg_data,
-                         size_t *cfg_len, int *cfg_present)
+static int fo_path_ok(eip_stack_t *s, const uint8_t *path, size_t path_bytes,
+                      uint8_t *conn_kind, uint16_t *ext,
+                      const uint8_t **cfg_data, size_t *cfg_len,
+                      int *cfg_present)
 {
     size_t i = 0;
-    *n_insts = 0;
+    int saw_cls = 0;
+    int has_cfg = 0;
+    uint16_t cfg_inst = 0;
+    uint16_t cp[2] = {0, 0};
+    int n_cp = 0;
+
+    *conn_kind = EIP_CONN_EO;
+    *ext = 0;
     *cfg_data = NULL;
     *cfg_len = 0;
     *cfg_present = 0;
+    if (path_bytes == 0) {
+        *ext = CIP_EXT_INVALID_APP_PATH;
+        return 0;
+    }
+
     while (i < path_bytes) {
         uint8_t seg = path[i++];
-        uint16_t val = 0;
-        int is_inst = 0;
-        if (seg == 0x20 && i < path_bytes) {
-            i += 1; /* class 8-bit */
-        } else if (seg == 0x21 && i + 2 < path_bytes) {
-            i += 3; /* pad + class 16 */
-        } else if ((seg == 0x24 || seg == 0x2C) && i < path_bytes) {
-            val = path[i++];
-            is_inst = 1;
-        } else if ((seg == 0x25 || seg == 0x2D) && i + 2 < path_bytes) {
-            i += 1; /* pad */
-            val = eip_rd_le16(path + i);
-            i += 2;
-            is_inst = 1;
+        if ((seg == 0x20 && i < path_bytes) ||
+            (seg == 0x21 && i + 2 < path_bytes)) {
+            uint16_t cls;
+            if (seg == 0x20) {
+                cls = path[i++];
+            } else {
+                i += 1; /* pad */
+                cls = eip_rd_le16(path + i);
+                i += 2;
+            }
+            if (saw_cls || cls != CIP_CLASS_ASSEMBLY) {
+                *ext = CIP_EXT_INVALID_SEGMENT;
+                return 0;
+            }
+            saw_cls = 1;
+        } else if ((seg == 0x24 && i < path_bytes) ||
+                   (seg == 0x25 && i + 2 < path_bytes)) {
+            uint16_t val;
+            if (seg == 0x24) {
+                val = path[i++];
+            } else {
+                i += 1; /* pad */
+                val = eip_rd_le16(path + i);
+                i += 2;
+            }
+            if (!saw_cls || has_cfg || n_cp > 0 ||
+                val != s->cfg.config_assembly) {
+                *ext = CIP_EXT_INVALID_SEGMENT;
+                return 0;
+            }
+            has_cfg = 1;
+            cfg_inst = val;
+        } else if ((seg == 0x2C && i < path_bytes) ||
+                   (seg == 0x2D && i + 2 < path_bytes)) {
+            uint16_t val;
+            if (seg == 0x2C) {
+                val = path[i++];
+            } else {
+                i += 1; /* pad */
+                val = eip_rd_le16(path + i);
+                i += 2;
+            }
+            if (!saw_cls || n_cp >= 2) {
+                *ext = CIP_EXT_INVALID_SEGMENT;
+                return 0;
+            }
+            cp[n_cp++] = val;
         } else if (seg == 0x34 && i < path_bytes) {
-            /* Electronic key. Format 4 is 8 bytes; anything else is not
-             * a segment this target understands. */
             uint8_t key_fmt = path[i++];
             if (key_fmt != 4 || i + 8 > path_bytes) {
                 *ext = CIP_EXT_INVALID_SEGMENT;
-                return -EINVAL;
+                return 0;
             }
             if (ekey_check(s, path + i, ext) != 0) {
-                return -EINVAL;
+                return 0;
             }
             i += 8;
         } else if (seg == 0x80 && i < path_bytes) {
-            /* Simple Data Segment: length in words, then that many bytes. */
             uint8_t words = path[i++];
             size_t nbytes = (size_t)words * 2u;
             if (i + nbytes > path_bytes) {
                 *ext = CIP_EXT_INVALID_SEGMENT;
-                return -EINVAL;
+                return 0;
             }
             *cfg_data = path + i;
             *cfg_len = nbytes;
@@ -319,65 +390,56 @@ static int parse_fo_path(eip_stack_t *s, const uint8_t *path, size_t path_bytes,
             i += 1;
         } else {
             *ext = CIP_EXT_INVALID_SEGMENT;
-            return -EINVAL;
-        }
-        if (is_inst) {
-            if (*n_insts >= insts_cap) {
-                *ext = CIP_EXT_INVALID_SEGMENT;
-                return -EINVAL;
-            }
-            insts[(*n_insts)++] = val;
+            return 0;
         }
     }
-    return 0;
-}
 
-/* 1 when the path names both configured assemblies.
- * Otherwise *ext is 0x0315 (segment not understood), 0x0114..0x0116
- * (electronic key), 0x0126 (config data word count), or 0x0117
- * (produced/consumed application path does not match).
- * On success, *cfg_present is 1 when a Simple Data Segment was parsed
- * and *cfg_data / *cfg_len point at those bytes (still inside `path`).
- */
-static int fo_path_ok(eip_stack_t *s, const uint8_t *path, size_t path_bytes,
-                      uint16_t *ext, const uint8_t **cfg_data, size_t *cfg_len,
-                      int *cfg_present)
-{
-    uint16_t insts[8];
-    int n = 0;
-    *cfg_data = NULL;
-    *cfg_len = 0;
-    *cfg_present = 0;
-    if (path_bytes == 0) {
-        *ext = CIP_EXT_INVALID_APP_PATH;
+    if (!saw_cls || n_cp != 2) {
+        *ext = CIP_EXT_INVALID_SEGMENT;
         return 0;
     }
-    if (parse_fo_path(s, path, path_bytes, insts, &n, 8, ext, cfg_data,
-                      cfg_len, cfg_present) != 0) {
-        if (*ext == 0) {
-            *ext = CIP_EXT_INVALID_SEGMENT;
-        }
+    if (has_cfg && cfg_inst != s->cfg.config_assembly) {
+        *ext = CIP_EXT_INVALID_SEGMENT;
         return 0;
     }
     if (*cfg_present && *cfg_len != s->config_size) {
         *ext = CIP_EXT_CONFIG_DATA_SIZE;
         return 0;
     }
-    int saw_out = 0;
-    int saw_in = 0;
-    for (int i = 0; i < n; i++) {
-        if (insts[i] == s->cfg.output_assembly) {
-            saw_out = 1;
-        }
-        if (insts[i] == s->cfg.input_assembly) {
-            saw_in = 1;
-        }
-    }
-    if (!saw_out || !saw_in) {
+
+    uint16_t cons = cp[0];
+    uint16_t prod = cp[1];
+    if (prod != s->cfg.input_assembly) {
         *ext = CIP_EXT_INVALID_APP_PATH;
         return 0;
     }
-    return 1;
+    if (cons == s->cfg.output_assembly) {
+        if (!has_cfg) {
+            *ext = CIP_EXT_INVALID_SEGMENT;
+            return 0;
+        }
+        *conn_kind = EIP_CONN_EO;
+        return 1;
+    }
+    if (cons == EIP_HB_INPUT_ONLY) {
+        if (*cfg_present && !has_cfg) {
+            *ext = CIP_EXT_INVALID_SEGMENT;
+            return 0;
+        }
+        *conn_kind = EIP_CONN_INPUT_ONLY;
+        return 1;
+    }
+    if (cons == EIP_HB_LISTEN_ONLY) {
+        if (*cfg_present && !has_cfg) {
+            *ext = CIP_EXT_INVALID_SEGMENT;
+            return 0;
+        }
+        *conn_kind = EIP_CONN_LISTEN_ONLY;
+        return 1;
+    }
+
+    *ext = CIP_EXT_INVALID_APP_PATH;
+    return 0;
 }
 
 int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
@@ -480,12 +542,13 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
         return 0;
     }
 
+    uint8_t conn_kind = EIP_CONN_EO;
     uint16_t path_ext = 0;
     const uint8_t *cfg_data = NULL;
     size_t cfg_len = 0;
     int cfg_present = 0;
-    if (!fo_path_ok(s, data + off, path_bytes, &path_ext, &cfg_data, &cfg_len,
-                    &cfg_present)) {
+    if (!fo_path_ok(s, data + off, path_bytes, &conn_kind, &path_ext, &cfg_data,
+                    &cfg_len, &cfg_present)) {
         LOG_WARN("ethernetip",
                  "Forward Open rejected: connection path ext=0x%04x in=%u "
                  "out=%u",
@@ -515,12 +578,6 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
         return 0;
     }
 
-    /* Multicast (1) and Reserved (3) are not produced. Null (0) stays
-     * accepted: CTT and the unit tests put only a size in the NCP.
-     * Point-to-point (2) is accepted. O->T is checked first because that
-     * field comes before T->O. A path that does not name both assemblies
-     * is already 0x0117 above.
-     */
     unsigned o2t_type = ncp_conn_type(o2t_params, large);
     unsigned t2o_type = ncp_conn_type(t2o_params, large);
     if (o2t_type == 1u || o2t_type == 3u) {
@@ -532,29 +589,67 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
                            conn_serial, orig_vendor, orig_serial, 0);
         return 0;
     }
-    if (t2o_type == 1u || t2o_type == 3u) {
+
+    eip_class1_conn_t *mcast_prod = find_mcast_producer(s);
+    if (t2o_type == 3u ||
+        (conn_kind == EIP_CONN_LISTEN_ONLY && t2o_type != 1u) ||
+        (mcast_prod != NULL && t2o_type == 2u)) {
         LOG_WARN("ethernetip",
-                 "Forward Open rejected: T->O connection type %u "
+                 "Forward Open rejected: T->O connection type %u kind=%u "
                  "serial=0x%04x vendor=0x%04x orig=0x%08x",
-                 t2o_type, conn_serial, orig_vendor, orig_serial);
+                 t2o_type, conn_kind, conn_serial, orig_vendor, orig_serial);
         *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_INVALID_T2O_TYPE,
                            conn_serial, orig_vendor, orig_serial, 0);
         return 0;
     }
 
+    int t2o_multicast = (t2o_type == 1u) ? 1 : 0;
+    if (conn_kind == EIP_CONN_LISTEN_ONLY && !mcast_prod) {
+        LOG_WARN("ethernetip",
+                 "Forward Open rejected: Listen Only without multicast producer "
+                 "serial=0x%04x vendor=0x%04x orig=0x%08x",
+                 conn_serial, orig_vendor, orig_serial);
+        *resp_len = cm_err(resp, resp_cap, service,
+                           CIP_EXT_NON_LISTEN_ONLY_NOT_OPEN, conn_serial,
+                           orig_vendor, orig_serial, 0);
+        return 0;
+    }
+
     uint16_t o2t_size = conn_size_from_net(o2t_params, large);
     uint16_t t2o_size = conn_size_from_net(t2o_params, large);
+    uint8_t t2o_fv = (uint8_t)ncp_fv(t2o_params, large);
+    uint8_t t2o_prio = (uint8_t)ncp_prio(t2o_params, large);
+
     int o2t_run_idle = 0;
-    if (!o2t_size_ok(o2t_size, s->output_size, &o2t_run_idle) ||
-        !t2o_size_ok(t2o_size, s->input_size)) {
-        LOG_WARN("ethernetip",
-                 "Forward Open rejected: size o2t=%u (need %u, %u+2, or "
-                 "%u+6 run/idle) t2o=%u (need %u[+2])",
-                 o2t_size, s->output_size, s->output_size, s->output_size,
-                 t2o_size, s->input_size);
-        *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_CONN_SIZE,
-                           conn_serial, orig_vendor, orig_serial, 0);
-        return 0;
+    if (conn_kind == EIP_CONN_EO) {
+        if (!o2t_size_ok(o2t_size, s->output_size, &o2t_run_idle) ||
+            !t2o_size_ok(t2o_size, s->input_size)) {
+            LOG_WARN("ethernetip",
+                     "Forward Open rejected: size o2t=%u (need %u, %u+2, or "
+                     "%u+6 run/idle) t2o=%u (need %u[+2])",
+                     o2t_size, s->output_size, s->output_size, s->output_size,
+                     t2o_size, s->input_size);
+            *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_CONN_SIZE,
+                               conn_serial, orig_vendor, orig_serial, 0);
+            return 0;
+        }
+    } else {
+        if (o2t_size != 2u) {
+            LOG_WARN("ethernetip",
+                     "Forward Open rejected: heartbeat O->T size %u != 2",
+                     o2t_size);
+            *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_INVALID_O2T_SIZE,
+                               conn_serial, orig_vendor, orig_serial, 0);
+            return 0;
+        }
+        if (!t2o_size_ok(t2o_size, s->input_size)) {
+            LOG_WARN("ethernetip",
+                     "Forward Open rejected: heartbeat T->O size %u invalid",
+                     t2o_size);
+            *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_INVALID_T2O_SIZE,
+                               conn_serial, orig_vendor, orig_serial, 0);
+            return 0;
+        }
     }
 
     if (find_dup_triad(s, conn_serial, orig_vendor, orig_serial)) {
@@ -567,14 +662,7 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
         return 0;
     }
 
-    /* fo_path_ok requires the configured output assembly, so every
-     * connection accepted here is an Exclusive Owner of that assembly.
-     * A second owner (different triad) must not be installed: both would
-     * write the same output image. CIP: 0x01 / 0x0106 ownership conflict.
-     * Input Only and Listen Only do not own the output; they are not
-     * accepted by fo_path_ok.
-     */
-    if (exclusive_owner_active(s)) {
+    if (conn_kind == EIP_CONN_EO && exclusive_owner_active(s)) {
         LOG_WARN("ethernetip",
                  "Forward Open rejected: ownership conflict serial=0x%04x "
                  "vendor=0x%04x orig=0x%08x",
@@ -584,6 +672,46 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
         return 0;
     }
 
+    if (t2o_multicast && mcast_prod) {
+        if (t2o_api != mcast_prod->t2o_rpi_us) {
+            *resp_len = cm_err_rpi(resp, resp_cap, service, conn_serial,
+                                   orig_vendor, orig_serial,
+                                   mcast_prod->t2o_rpi_us);
+            return 0;
+        }
+        if (t2o_fv != mcast_prod->t2o_fv) {
+            *resp_len = cm_err(resp, resp_cap, service,
+                               CIP_EXT_MCAST_FV_MISMATCH, conn_serial,
+                               orig_vendor, orig_serial, 0);
+            return 0;
+        }
+        if (t2o_prio != mcast_prod->t2o_prio) {
+            *resp_len = cm_err(resp, resp_cap, service,
+                               CIP_EXT_MCAST_PRIO_MISMATCH, conn_serial,
+                               orig_vendor, orig_serial, 0);
+            return 0;
+        }
+        if ((transport & 0x0Fu) != (mcast_prod->transport & 0x0Fu)) {
+            *resp_len = cm_err(resp, resp_cap, service,
+                               CIP_EXT_MCAST_CLASS_MISMATCH, conn_serial,
+                               orig_vendor, orig_serial, 0);
+            return 0;
+        }
+        if (((transport >> 4) & 0x07u) !=
+            ((mcast_prod->transport >> 4) & 0x07u)) {
+            *resp_len = cm_err(resp, resp_cap, service,
+                               CIP_EXT_MCAST_TRIGGER_MISMATCH, conn_serial,
+                               orig_vendor, orig_serial, 0);
+            return 0;
+        }
+        if (t2o_size != mcast_prod->t2o_size) {
+            *resp_len = cm_err(resp, resp_cap, service,
+                               CIP_EXT_INVALID_T2O_SIZE, conn_serial,
+                               orig_vendor, orig_serial, 0);
+            return 0;
+        }
+    }
+
     eip_class1_conn_t *c = alloc_conn(s);
     if (!c) {
         *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_OUT_OF_CONNECTIONS,
@@ -591,8 +719,9 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
         return 0;
     }
 
-    /* Point-to-point O->T ID is chosen by the Target. The request value
-     * is meaningless (CIP Vol 1 connection ID rules). */
+    /* Point-to-point O->T ID is chosen by the Target. Multicast T->O ID is
+     * chosen by the Target on first producer and shared with subsequent
+     * Input Only / Listen Only connections on the same group. */
     {
         uint32_t chosen_o2t = alloc_conn_id(s);
         uint32_t chosen_t2o = t2o_id;
@@ -604,18 +733,33 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
             return 0;
         }
         c->o2t_conn_id = chosen_o2t;
-        /* Point-to-point T->O uses the Originator's non-zero choice, even
-         * when another connection already produces with that id. Zero means
-         * the Target assigns one. */
-        if (chosen_t2o == 0) {
-            chosen_t2o = alloc_conn_id(s);
-            if (chosen_t2o == 0) {
-                c->in_use = 0;
-                *resp_len = cm_err(resp, resp_cap, service,
-                                   CIP_EXT_OUT_OF_CONNECTIONS, conn_serial,
-                                   orig_vendor, orig_serial, 0);
-                return 0;
+        if (t2o_multicast) {
+            if (mcast_prod) {
+                chosen_t2o = mcast_prod->t2o_conn_id;
+                c->t2o_producer = 0;
+            } else {
+                chosen_t2o = alloc_conn_id(s);
+                if (chosen_t2o == 0) {
+                    c->in_use = 0;
+                    *resp_len = cm_err(resp, resp_cap, service,
+                                       CIP_EXT_OUT_OF_CONNECTIONS, conn_serial,
+                                       orig_vendor, orig_serial, 0);
+                    return 0;
+                }
+                c->t2o_producer = 1;
             }
+        } else {
+            if (chosen_t2o == 0) {
+                chosen_t2o = alloc_conn_id(s);
+                if (chosen_t2o == 0) {
+                    c->in_use = 0;
+                    *resp_len = cm_err(resp, resp_cap, service,
+                                       CIP_EXT_OUT_OF_CONNECTIONS, conn_serial,
+                                       orig_vendor, orig_serial, 0);
+                    return 0;
+                }
+            }
+            c->t2o_producer = 1;
         }
         c->t2o_conn_id = chosen_t2o;
         o2t_id = chosen_o2t;
@@ -623,14 +767,19 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
     }
     c->o2t_size = o2t_size;
     c->t2o_size = t2o_size;
-    c->o2t_run_idle = o2t_run_idle ? 1u : 0u;
+    c->o2t_run_idle = (conn_kind == EIP_CONN_EO && o2t_run_idle) ? 1u : 0u;
     c->o2t_rpi_us = o2t_api;
     c->t2o_rpi_us = t2o_api;
     c->conn_serial = conn_serial;
     c->vendor_id = orig_vendor;
     c->originator_serial = orig_serial;
     c->timeout_multiplier = timeout_mult;
-    c->exclusive_owner = 1;
+    c->conn_kind = conn_kind;
+    c->exclusive_owner = (conn_kind == EIP_CONN_EO) ? 1u : 0u;
+    c->t2o_multicast = t2o_multicast ? 1u : 0u;
+    c->t2o_fv = t2o_fv;
+    c->t2o_prio = t2o_prio;
+    c->transport = transport;
     c->watchdog_us = eip_class1_watchdog_us(o2t_api, timeout_mult);
     /* Arm at Forward Open so a connection that never sends I/O is still
      * reclaimed. o2t_seen stays 0: until the first O->T the timer is
@@ -638,14 +787,16 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
     c->last_rx_ns = eip_now_ns();
     c->o2t_seen = 0;
     c->last_tx_ns = 0;
-    /* TCP/TLS peer of this Forward Open. Forward Close compares the closer
-     * with it (A20261012-2). 0 means mock / no peer, and that check is skipped. */
     c->originator_ip = s->rr_originator_ip;
-    /* Produce as soon as the connection exists. 0x8001 names the consumer
-     * socket; otherwise T->O goes to the Originator at UDP 2222. A mock
-     * Forward Open has neither, and the test inject path learns a
-     * destination from the first O->T packet. */
-    if (s->rr_t2o_sockaddr) {
+    if (t2o_multicast) {
+        uint32_t mcast_ip = eip_multicast_addr(s);
+        c->peer_ip = mcast_ip;
+        c->peer_udp_port = EIP_UDP_IO_PORT_DEFAULT;
+        c->t2o_dst_fixed = 1;
+        s->rr_reply_t2o_sockaddr = 1;
+        s->rr_reply_t2o_ip = mcast_ip;
+        s->rr_reply_t2o_port = EIP_UDP_IO_PORT_DEFAULT;
+    } else if (s->rr_t2o_sockaddr) {
         c->peer_ip = s->rr_t2o_ip;
         c->peer_udp_port = s->rr_t2o_port;
         c->t2o_dst_fixed = 1;
@@ -658,8 +809,10 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
     /* Success reply */
     size_t need = large ? 30 : 26;
     if (resp_cap < need) {
+        s->rr_reply_t2o_sockaddr = 0;
         c->in_use = 0;
         c->exclusive_owner = 0;
+        c->t2o_producer = 0;
         *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_NO_BUFFER,
                            conn_serial, orig_vendor, orig_serial, 0);
         return 0;
@@ -768,7 +921,7 @@ int eip_cm_forward_close(eip_stack_t *s, const uint8_t *data, size_t len,
             *resp_len = r;
             return 0;
         }
-        c->in_use = 0;
+        eip_class1_close_conn(s, c);
     }
 
     if (resp_cap < 14) {

@@ -105,11 +105,18 @@
 #define CIP_EXT_EKEY_VENDOR_PRODUCT 0x0114 /* electronic key vendor ID or product code */
 #define CIP_EXT_EKEY_DEVICE_TYPE    0x0115 /* electronic key device type */
 #define CIP_EXT_EKEY_REVISION       0x0116 /* electronic key revision */
-#define CIP_EXT_INVALID_APP_PATH    0x0117 /* produced/consumed application path */
-#define CIP_EXT_INVALID_O2T_TYPE    0x0123 /* O->T connection type multicast or reserved */
-#define CIP_EXT_INVALID_T2O_TYPE    0x0124 /* T->O connection type multicast or reserved */
-#define CIP_EXT_CONFIG_DATA_SIZE    0x0126 /* data segment word count vs config assembly */
-#define CIP_EXT_TIMEOUT_MULTIPLIER  0x0133 /* timeout multiplier 8..255 is reserved */
+#define CIP_EXT_INVALID_APP_PATH         0x0117 /* produced/consumed application path */
+#define CIP_EXT_NON_LISTEN_ONLY_NOT_OPEN 0x0119 /* Listen Only with no multicast producer */
+#define CIP_EXT_INVALID_O2T_TYPE         0x0123 /* O->T connection type multicast or reserved */
+#define CIP_EXT_INVALID_T2O_TYPE         0x0124 /* T->O connection type invalid for conn kind */
+#define CIP_EXT_CONFIG_DATA_SIZE         0x0126 /* data segment word count vs config assembly */
+#define CIP_EXT_INVALID_O2T_SIZE         0x0127 /* O->T size mismatch (e.g. heartbeat != 2) */
+#define CIP_EXT_INVALID_T2O_SIZE         0x0128 /* T->O size mismatch */
+#define CIP_EXT_TIMEOUT_MULTIPLIER       0x0133 /* timeout multiplier 8..255 is reserved */
+#define CIP_EXT_MCAST_FV_MISMATCH        0x0135 /* multicast share Fixed/Var mismatch */
+#define CIP_EXT_MCAST_PRIO_MISMATCH      0x0136 /* multicast share Priority mismatch */
+#define CIP_EXT_MCAST_CLASS_MISMATCH     0x0137 /* multicast share Transport class mismatch */
+#define CIP_EXT_MCAST_TRIGGER_MISMATCH   0x0138 /* multicast share Trigger mismatch */
 #define CIP_EXT_PARAM_ERROR         0x0205 /* parameter error in unconnected request */
 #define CIP_EXT_NO_BUFFER           0x0301
 #define CIP_EXT_INVALID_SEGMENT     0x0315 /* invalid segment in connection path */
@@ -156,6 +163,8 @@
 #define EIP_ASM_CONFIG_DEFAULT      100
 #define EIP_ASM_OUTPUT_DEFAULT      101 /* O->T consumed by adapter */
 #define EIP_ASM_INPUT_DEFAULT       150 /* T->O produced by adapter */
+#define EIP_HB_INPUT_ONLY           152 /* 0x98 heartbeat connection point */
+#define EIP_HB_LISTEN_ONLY          153 /* 0x99 heartbeat connection point */
 
 typedef enum {
     EIP_ROLE_ADAPTER = 0,    /* target / server — primary for sensors */

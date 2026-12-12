@@ -58,6 +58,9 @@ static void rr_io_reset(eip_stack_t *s)
     s->rr_t2o_sockaddr = 0;
     s->rr_t2o_ip = 0;
     s->rr_t2o_port = 0;
+    s->rr_reply_t2o_sockaddr = 0;
+    s->rr_reply_t2o_ip = 0;
+    s->rr_reply_t2o_port = 0;
 }
 
 static uint32_t encap_owner_ip(const eip_stack_t *s, uint32_t owner_id)
@@ -268,10 +271,8 @@ static int handle_sendrr(eip_stack_t *s, uint32_t session, uint32_t owner_id,
     size_t mac_len = 0;
     /* Originator of this TCP/TLS session, plus optional T->O sockaddr.
      * Cleared before every return so a later request cannot reuse it. */
+    rr_io_reset(s);
     s->rr_originator_ip = encap_owner_ip(s, owner_id);
-    s->rr_t2o_sockaddr = 0;
-    s->rr_t2o_ip = 0;
-    s->rr_t2o_port = 0;
     for (uint16_t i = 0; i < items; i++) {
         if (off + 4 > body_len) {
             rr_io_reset(s);
@@ -355,8 +356,10 @@ static int handle_sendrr(eip_stack_t *s, uint32_t session, uint32_t owner_id,
                                                sizeof(mac_item));
     }
 
-    uint16_t item_count = mac_item_len ? 3 : 2;
-    if (resp_cap < 6 + 2 + 8 + cip_resp_len + mac_item_len) {
+    size_t sa_item_len = s->rr_reply_t2o_sockaddr ? 20u : 0u;
+    uint16_t item_count = (uint16_t)(2u + (mac_item_len ? 1u : 0u) +
+                                     (sa_item_len ? 1u : 0u));
+    if (resp_cap < 6 + 2 + 8 + cip_resp_len + mac_item_len + sa_item_len) {
         rr_io_reset(s);
         return -ENOSPC;
     }
@@ -377,6 +380,15 @@ static int handle_sendrr(eip_stack_t *s, uint32_t session, uint32_t owner_id,
     r += 2;
     memcpy(resp_body + r, cip_resp, cip_resp_len);
     r += cip_resp_len;
+    if (sa_item_len) {
+        eip_wr_le16(resp_body + r, EIP_ITEM_SOCKADDR_TO);
+        r += 2;
+        eip_wr_le16(resp_body + r, 16);
+        r += 2;
+        wr_encap_sockaddr(resp_body + r, s->rr_reply_t2o_port,
+                          s->rr_reply_t2o_ip);
+        r += 16;
+    }
     if (mac_item_len) {
         memcpy(resp_body + r, mac_item, mac_item_len);
         r += mac_item_len;
