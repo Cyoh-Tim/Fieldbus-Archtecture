@@ -34,9 +34,9 @@
 #define SLMP_END_DEVICE 0xC056  /* device designation */
 #define SLMP_END_DATA_LEN 0xC061 /* request data length does not match the count */
 
-#define SLMP_FRAME_MAX 2048
+#define SLMP_FRAME_MAX 4096
 #define SLMP_HEADER_3E_LEN 11 /* up to and including request data length field */
-#define SLMP_PAYLOAD_MAX 1920
+#define SLMP_PAYLOAD_MAX 3584 /* 960 words (1920 B) or 7168 bits (3584 B) */
 #define SLMP_POINTS_PER_BATCH_MAX 960
 /* Binary 3E device batch (QnA compatible): word 1–960, bit 1–7168. */
 #define SLMP_QTY_WORD_MAX SLMP_POINTS_PER_BATCH_MAX

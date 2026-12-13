@@ -1028,15 +1028,15 @@ recv 누적          → 6.3 절 프레이밍
 
 | 상수/위치 | 값 | 의미 |
 |-----------|----|------|
-| `SLMP_FRAME_MAX` [`slmp_types.h:35`](../../stacks/slmp/include/slmp_types.h) | 2048 | 수신 버퍼/프레임 최대. 960워드 쓰기(9+12+1920=1941B)가 들어감 |
-| `SLMP_PAYLOAD_MAX` [`:37`](../../stacks/slmp/include/slmp_types.h) | 1920 | 서버 읽기 응답 데이터 최대. 니블 패킹이라 비트 데이터는 ceil(n/2) 바이트. 1920바이트면 3840점까지이고, 그보다 크면 `C051` (`bit_wire_len` > `SLMP_PAYLOAD_MAX`) |
-| `SLMP_CLIENTS_MAX` [`:43`](../../stacks/slmp/include/slmp_types.h) | 8 | 서버 동시 연결 슬롯 (`max_clients` 기본 4) |
-| `SLMP_MAX_CONN_PER_IP_DEFAULT` [`:45`](../../stacks/slmp/include/slmp_types.h) | 4 | 출발지 IP 당 연결 |
-| `SLMP_DEV_MAP_MAX` [`:47`](../../stacks/slmp/include/slmp_types.h) | 48 | 로컬 맵 디바이스 종류 수 |
-| `SLMP_DEV_WORDS_DEFAULT` / `_BITS_DEFAULT` [`:48-49`](../../stacks/slmp/include/slmp_types.h) | 4096 / 8192 | 디바이스당 맵 크기(서버 시뮬에서 D4096 이상은 `C056h`) |
+| `SLMP_FRAME_MAX` [`slmp_types.h:37`](../../stacks/slmp/include/slmp_types.h) | 4096 | 수신 버퍼/프레임 최대. 960워드 쓰기(9+12+1920=1941B) 및 7168비트 쓰기(9+12+3584=3605B)·읽기 응답(11+3584=3595B)이 들어감 |
+| `SLMP_PAYLOAD_MAX` [`:39`](../../stacks/slmp/include/slmp_types.h) | 3584 | 서버 읽기 응답 데이터 최대. 960워드(1920B) 및 니블 패킹 7168비트(ceil(7168/2)=3584B)까지 수용 |
+| `SLMP_CLIENTS_MAX` [`:45`](../../stacks/slmp/include/slmp_types.h) | 8 | 서버 동시 연결 슬롯 (`max_clients` 기본 4) |
+| `SLMP_MAX_CONN_PER_IP_DEFAULT` [`:47`](../../stacks/slmp/include/slmp_types.h) | 4 | 출발지 IP 당 연결 |
+| `SLMP_DEV_MAP_MAX` [`:49`](../../stacks/slmp/include/slmp_types.h) | 48 | 로컬 맵 디바이스 종류 수 |
+| `SLMP_DEV_WORDS_DEFAULT` / `_BITS_DEFAULT` [`:50-51`](../../stacks/slmp/include/slmp_types.h) | 4096 / 8192 | 디바이스당 맵 크기(서버 시뮬에서 D4096 이상은 `C056h`) |
 | `MAX_POINTS` [`slmp_adapter.c:17`](../../adapters/slmp/slmp_adapter.c) | 256 | 어댑터 포인트 수 |
 | `WIRE_CAP` [`slmp_adapter.c:19`](../../adapters/slmp/slmp_adapter.c) | 512 바이트 | 포인트 1개의 창 → 최대 256 워드 |
-| 클라이언트 읽기 요청 버퍼 | 64 B / 응답 2048 B ([`slmp_stack.c:725-731`](../../stacks/slmp/src/slmp_stack.c)) | |
+| 클라이언트 읽기 요청 버퍼 | 64 B / 응답 4096 B ([`slmp_stack.c:965-973`](../../stacks/slmp/src/slmp_stack.c)) | |
 
 ### 7.3 PLC 쪽 설정 (필수 체크)
 
