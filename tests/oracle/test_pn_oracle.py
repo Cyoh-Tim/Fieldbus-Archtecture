@@ -1695,8 +1695,6 @@ A1115_BAD_C_SDU = [
 ]
 
 
-@known_defect("A20261115-1", "O→T RTC1 의 DataStatus.DataValid=0 프레임과 CycleCounter 가 늘지 않은 프레임도 출력 이미지에 쓴다. "
-              "p-net pf_cpm_c_data_ind: DataValid=1 이고 CycleCounter 가 새 값일 때만 갱신")
 @pytest.mark.parametrize("kw,desc", A1115_BAD_C_SDU, ids=[d for _, d in A1115_BAD_C_SDU])
 def test_oto_invalid_c_sdu_not_applied(pn_app, kw, desc):
     app, dev_mac = a1115_app_after_good_frame(pn_app)
@@ -1705,8 +1703,6 @@ def test_oto_invalid_c_sdu_not_applied(pn_app, kw, desc):
     assert got == 0x1234, f"{desc}: 출력 이미지가 0x{got:04x} 로 바뀌었다 (0x1234 유지 기대)"
 
 
-@known_defect("A20261115-1", "CycleCounter 가 멈춘 O→T 나 DataValid=0 O→T 가 data-hold 타이머를 계속 되살려 AR 이 끊기지 않는다. "
-              "p-net: 이런 프레임은 DHT 를 리로드하지 않아 DataHoldFactor × 주기 뒤 CONSUMER_DHT_EXPIRED(0x05) 로 abort")
 @pytest.mark.parametrize("kw,desc", A1115_BAD_C_SDU, ids=[d for _, d in A1115_BAD_C_SDU])
 def test_oto_invalid_c_sdu_does_not_hold_ar(pn_dut, kw, desc):
     _, dev_mac = a1115_connect(pn_dut, hold=A1115_HOLD)

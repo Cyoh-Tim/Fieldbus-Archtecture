@@ -104,6 +104,8 @@ typedef struct {
     int prm_end;
     int app_ready;
     int saw_rt; /* at least one matching O→T RTC1 received */
+    int have_rx_cycle; /* at least one O→T frame passed cycle check */
+    uint16_t last_rx_cycle;
     uint16_t data_hold_factor; /* 0 = PN_AR_DATA_HOLD_CYCLES */
     uint64_t last_rt_rx_ns;
     uint64_t last_cmi_ns;

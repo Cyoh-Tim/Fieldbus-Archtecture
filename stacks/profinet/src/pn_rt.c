@@ -229,6 +229,23 @@ static void consume_output_csdu(pn_stack_t *s, const uint8_t *csdu, size_t avail
     pthread_mutex_unlock(&s->io_lock);
 }
 
+/* p-net pf_cpm_check_cycle: first frame always passes; thereafter
+ * (uint16_t)(cycle - prev) must be in 1..61440. */
+static int rt_cycle_new(pn_ar_t *ar, uint16_t cycle)
+{
+    if (!ar->have_rx_cycle) {
+        ar->have_rx_cycle = 1;
+        ar->last_rx_cycle = cycle;
+        return 1;
+    }
+    uint16_t diff = (uint16_t)(cycle - ar->last_rx_cycle);
+    if (diff == 0 || diff > 61440u) {
+        return 0;
+    }
+    ar->last_rx_cycle = cycle;
+    return 1;
+}
+
 void pn_rt_on_frame(pn_stack_t *s, const uint8_t *payload, size_t plen)
 {
     if (!s->ar.established || plen < 6) {
@@ -245,12 +262,25 @@ void pn_rt_on_frame(pn_stack_t *s, const uint8_t *payload, size_t plen)
     if (s->ar.have_out_layout && s->ar.out_csdu_len > 0) {
         const uint8_t *csdu = payload + 2;
         size_t avail = plen - 2;
+        const uint8_t *apdu = payload + plen - 4;
         if (avail >= (size_t)s->ar.out_csdu_len + 4u) {
             avail = s->ar.out_csdu_len;
+            apdu = csdu + s->ar.out_csdu_len;
         }
-        consume_output_csdu(s, csdu, avail);
-        s->ar.saw_rt = 1;
-        s->ar.last_rt_rx_ns = pn_now_ns();
+        uint16_t cycle = pn_rd_be16(apdu);
+        uint8_t ds = apdu[2];
+        if (!rt_cycle_new(&s->ar, cycle)) {
+            return;
+        }
+        int data_valid = (ds & PN_DATASTATUS_VALID) != 0;
+        int backup = (ds & PN_DATASTATUS_PRIMARY) == 0;
+        if (data_valid) {
+            consume_output_csdu(s, csdu, avail);
+        }
+        if (data_valid || backup) {
+            s->ar.saw_rt = 1;
+            s->ar.last_rt_rx_ns = pn_now_ns();
+        }
         return;
     }
     /* No IODataObject list: [FrameID][data][IOPS][CycleCounter][DataStatus][TransferStatus]. */
@@ -261,11 +291,27 @@ void pn_rt_on_frame(pn_stack_t *s, const uint8_t *payload, size_t plen)
     if (2 + data_len + 1 + 4 > plen) {
         return;
     }
-    pthread_mutex_lock(&s->io_lock);
-    memcpy(s->output_image, payload + 2, data_len);
-    pthread_mutex_unlock(&s->io_lock);
-    s->ar.saw_rt = 1;
-    s->ar.last_rt_rx_ns = pn_now_ns();
+    const uint8_t *apdu = payload + plen - 4;
+    if (s->ar.out_csdu_len > 0 &&
+        plen >= 2u + (size_t)s->ar.out_csdu_len + 4u) {
+        apdu = payload + 2u + (size_t)s->ar.out_csdu_len;
+    }
+    uint16_t cycle = pn_rd_be16(apdu);
+    uint8_t ds = apdu[2];
+    if (!rt_cycle_new(&s->ar, cycle)) {
+        return;
+    }
+    int data_valid = (ds & PN_DATASTATUS_VALID) != 0;
+    int backup = (ds & PN_DATASTATUS_PRIMARY) == 0;
+    if (data_valid) {
+        pthread_mutex_lock(&s->io_lock);
+        memcpy(s->output_image, payload + 2, data_len);
+        pthread_mutex_unlock(&s->io_lock);
+    }
+    if (data_valid || backup) {
+        s->ar.saw_rt = 1;
+        s->ar.last_rt_rx_ns = pn_now_ns();
+    }
 }
 
 /* Tagged RTC1: 18 + FrameID(2) + C_SDU + APDU(4) >= 60 => C_SDU >= 36.

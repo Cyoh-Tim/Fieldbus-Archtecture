@@ -28,6 +28,7 @@ typedef struct {
     int udp_rpc_listen; /* UDP 34964: Device-originated ApplicationReady */
     int udp_snmp;
     uint32_t dut_ip; /* host order; 0 = mock handle_rpc / handle_snmp */
+    uint16_t ot_cycle;
 } pn_priv_t;
 
 static const uint8_t k_dcp_mc[6] = {0x01, 0x0E, 0xCF, 0x00, 0x00, 0x00};
@@ -1353,7 +1354,7 @@ static void inject_ot_rtc1(pn_priv_t *priv)
     memset(pay + 2, 0, dlen);
     size_t n = 2u + dlen;
     pay[n++] = 0x80; /* IOPS good */
-    pn_wr_be16(pay + n, 1);
+    pn_wr_be16(pay + n, ++priv->ot_cycle);
     n += 2;
     pay[n++] = 0x35; /* DataStatus */
     pay[n++] = 0;    /* TransferStatus */
@@ -2411,7 +2412,7 @@ static int step_rt_output(ctt_run_t *run, pn_priv_t *priv,
     memcpy(pay + pn, data, data_len);
     pn += data_len;
     pay[pn++] = PN_IOPS_GOOD;
-    pn_wr_be16(pay + pn, 1);
+    pn_wr_be16(pay + pn, ++priv->ot_cycle);
     pn += 2;
     pay[pn++] = (uint8_t)(PN_DATASTATUS_PRIMARY | PN_DATASTATUS_VALID |
                           PN_DATASTATUS_RUN);

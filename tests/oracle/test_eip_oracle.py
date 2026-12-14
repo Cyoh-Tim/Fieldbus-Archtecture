@@ -1746,3 +1746,10 @@ def test_tcpip_multicast_ttl_and_config_get(sess):
     start_be = struct.unpack(">I", struct.pack("<I", start))[0]
     assert num >= 1 and (mcast_addr_ok(start) or mcast_addr_ok(start_be)), cfg.hex()
 
+
+def test_p2p_owner_accepted_with_multicast_input_only(sess):
+    # 근거: OpENer fb90c99 cipioconnection.c:192-195 (공유 검사 while 조건이 T→O 멀티캐스트일 때만)
+    io = sess.cip(fo_q80(next(_serial), consumed=HB_INPUT_ONLY, o2t_size=2, t2o_mcast=True))
+    assert io[2] == 0x00, f"멀티캐스트 Input Only 실패 (전제): {io.hex()}"
+    eo = sess.cip(fo_q80(next(_serial)))
+    assert eo[0] == 0xD4 and eo[2] == 0x00, f"P2P Exclusive Owner 거절: {eo.hex()}"

@@ -517,7 +517,6 @@ def test_adapter_client_low_device_numbers(slmp_client_app):
     assert plc.writes == [(0x0000, 4094, 0xA8, 1, "3412")]
 
 
-@known_defect("A20261011-4", "클라이언트 어댑터가 PLC 응답을 로컬 맵을 거쳐 읽어, 맵 밖 주소(D5000·W1000·M512 워드)의 포인트는 fb_read 가 FB_ERR_IO")
 @pytest.mark.parametrize(
     "slmp,expect",
     [
@@ -534,7 +533,6 @@ def test_adapter_client_reads_high_device_numbers(slmp_client_app, slmp, expect)
 
 
 # 쓰기는 스택(A20261011-3)과 어댑터 둘 다 고쳐야 통과한다. 스택 PR 뒤에도 xfail 로 남는다.
-@known_defect("A20261011-4", "클라이언트 어댑터가 로컬 맵 밖 주소(D5001)의 포인트 쓰기를 PLC 로 보내지 않고 FB_ERR_IO")
 def test_adapter_client_writes_high_device_number(slmp_client_app):
     app, plc = slmp_client_app([_u16_point("p", "read", {"device_code": "D", "start": 5001})])
     wrote = app.cmd("WU32 p 0x1234")
@@ -585,7 +583,6 @@ def test_server_bit_batch_within_buffer(slmp_dut, command, points):
     assert got is not None and got[0] == 0x0000, got
 
 
-@known_defect("A20261011-5", "서버가 비트 단위 읽기 3841~7168 점에 C051, 쓰기 4055~7168 점에 응답 없이 연결을 끊는다 (사양 상한 7168)")
 @pytest.mark.parametrize(
     "command,points",
     [(0x0401, 3841), (0x0401, 7168), (0x1401, 4055), (0x1401, 7168)],
