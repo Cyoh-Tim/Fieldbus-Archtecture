@@ -583,7 +583,6 @@ def test_server_bit_batch_within_buffer(slmp_dut, command, points):
     assert got is not None and got[0] == 0x0000, got
 
 
-@known_defect("A20261011-5", "서버가 비트 단위 읽기 3841~7168 점에 C051, 쓰기 4055~7168 점에 응답 없이 연결을 끊는다 (사양 상한 7168)")
 @pytest.mark.parametrize(
     "command,points",
     [(0x0401, 3841), (0x0401, 7168), (0x1401, 4055), (0x1401, 7168)],
