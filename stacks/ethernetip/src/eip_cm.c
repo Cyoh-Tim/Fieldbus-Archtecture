@@ -592,8 +592,7 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
 
     eip_class1_conn_t *mcast_prod = find_mcast_producer(s);
     if (t2o_type == 3u ||
-        (conn_kind == EIP_CONN_LISTEN_ONLY && t2o_type != 1u) ||
-        (mcast_prod != NULL && t2o_type == 2u)) {
+        (conn_kind == EIP_CONN_LISTEN_ONLY && t2o_type != 1u)) {
         LOG_WARN("ethernetip",
                  "Forward Open rejected: T->O connection type %u kind=%u "
                  "serial=0x%04x vendor=0x%04x orig=0x%08x",

@@ -760,23 +760,40 @@ static int fu_send_o2t(eip_stack_t *s, uint32_t o2t, uint32_t encap_seq,
 }
 
 typedef struct {
+    uint32_t dst_ip_host;
+    uint16_t dst_port;
+    uint32_t conn_id;
+    uint32_t seq;
+} fu_udp_pkt_t;
+
+typedef struct {
     int count;
     uint32_t last_dst_ip_host;
     uint16_t last_dst_port;
     uint32_t last_conn_id;
     uint32_t last_seq;
+    fu_udp_pkt_t pkts[8];
 } fu_udp_cap_t;
 
 static int fu_cap_udp_send(void *ctx, const uint8_t *data, size_t len,
                            uint32_t dst_ip_be, uint16_t dst_port)
 {
     fu_udp_cap_t *c = (fu_udp_cap_t *)ctx;
+    uint32_t ip = fu_be_ip_host(dst_ip_be);
+    uint32_t cid = (len >= 20) ? eip_rd_le32(data + 6) : 0;
+    uint32_t seq = (len >= 20) ? eip_rd_le32(data + 10) : 0;
+    if (c->count < 8) {
+        c->pkts[c->count].dst_ip_host = ip;
+        c->pkts[c->count].dst_port = dst_port;
+        c->pkts[c->count].conn_id = cid;
+        c->pkts[c->count].seq = seq;
+    }
     c->count++;
-    c->last_dst_ip_host = fu_be_ip_host(dst_ip_be);
+    c->last_dst_ip_host = ip;
     c->last_dst_port = dst_port;
     if (len >= 20) {
-        c->last_conn_id = eip_rd_le32(data + 6);
-        c->last_seq = eip_rd_le32(data + 10);
+        c->last_conn_id = cid;
+        c->last_seq = seq;
     }
     return 0;
 }
@@ -1009,13 +1026,18 @@ static void test_listen_only_sharing_mismatch_handover_cascade(void)
     uint32_t eo_t2o = (n >= 12) ? eip_rd_le32(cip + 8) : 0;
     expect(eo_t2o != 0 && info_eo.has_0x8001, "Multicast EO assigns ID + 0x8001");
 
-    /* P2P Input Only rejected while multicast producer is active -> 0x0124 */
+    /* P2P Input Only accepted alongside multicast producer with own T->O ID */
+    fu_cpf_info_t info_p2p_io;
     n = fu_forward_open(s, sess, 0, 0x730C, ORIG_SERIAL, 20000,
-                        fu_ncp16(2, 2, 0, 2), 20000, fu_ncp16(2, 2, 0, 10),
-                        path_io, sizeof(path_io), cip, sizeof(cip), NULL);
-    expect(n >= 16 && cip[2] == 0x01 &&
-               fu_cip_ext(cip, n) == EXT_INVALID_T2O_TYPE,
-           "P2P Input Only rejected while multicast producer exists -> 0x0124");
+                        fu_ncp16(2, 2, 0, 2), 40000, fu_ncp16(2, 2, 0, 10),
+                        path_io, sizeof(path_io), cip, sizeof(cip),
+                        &info_p2p_io);
+    expect(n >= 26 && cip[2] == 0x00 && !info_p2p_io.has_0x8001 &&
+               eip_rd_le32(cip + 8) != eo_t2o,
+           "P2P Input Only accepted alongside multicast producer");
+    if (n >= 26 && cip[2] == 0x00) {
+        forward_close(s, sess, 0x730C, ORIG_SERIAL, cip, sizeof(cip));
+    }
 
     n = fu_forward_open(s, sess, 0, 0x7305, ORIG_SERIAL, 20000,
                         fu_ncp16(2, 2, 0, 2), 40000, fu_ncp16(1, 2, 0, 10),
@@ -1147,6 +1169,93 @@ static void test_watchdog_cascade_close(void)
     eip_stack_destroy(s);
 }
 
+static void test_p2p_eo_with_multicast_input_only(void)
+{
+    eip_stack_t *s = fu_make_stack("127.0.0.1", 0);
+    expect(s != NULL, "p2p with mcast io stack");
+    if (!s) {
+        return;
+    }
+    fu_udp_cap_t cap;
+    memset(&cap, 0, sizeof(cap));
+    eip_transport_ops_t ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.udp_send = fu_cap_udp_send;
+    ops.ctx = &cap;
+    eip_stack_set_transport_ops(s, ops);
+
+    uint32_t sess = test_register(s);
+    uint8_t path_io[8], path_lo[8], path_eo[8], cip[64];
+    fu_cpf_info_t info_io, info_eo;
+    fu_build_path(path_io, CIP_CLASS_ASSEMBLY, 100, HB_INPUT_ONLY, 150);
+    fu_build_path(path_lo, CIP_CLASS_ASSEMBLY, 100, HB_LISTEN_ONLY, 150);
+    fu_build_path(path_eo, CIP_CLASS_ASSEMBLY, 100, 101, 150);
+
+    size_t n = fu_forward_open(s, sess, 0, 0x7501, ORIG_SERIAL, 20000,
+                               fu_ncp16(2, 2, 0, 2), 20000,
+                               fu_ncp16(1, 2, 0, 10), path_io, sizeof(path_io),
+                               cip, sizeof(cip), &info_io);
+    expect(n >= 26 && cip[2] == 0x00 && info_io.has_0x8001,
+           "multicast Input Only opens");
+    uint32_t mcast_t2o = (n >= 12) ? eip_rd_le32(cip + 8) : 0;
+
+    n = fu_forward_open(s, sess, 0, 0x7502, ORIG_SERIAL, 20000,
+                        fu_ncp16(2, 2, 0, 2), 20000, fu_ncp16(1, 2, 0, 10),
+                        path_lo, sizeof(path_lo), cip, sizeof(cip), NULL);
+    expect(n >= 26 && cip[2] == 0x00, "Listen Only shares multicast IO");
+
+    /* P2P Exclusive Owner with a different T->O RPI opens alongside multicast IO */
+    n = fu_forward_open(s, sess, 0, 0x7503, ORIG_SERIAL, 20000,
+                        fu_ncp16(2, 2, 0, 6), 40000, fu_ncp16(2, 2, 0, 10),
+                        path_eo, sizeof(path_eo), cip, sizeof(cip), &info_eo);
+    expect(n >= 26 && cip[2] == 0x00 && !info_eo.has_0x8001,
+           "P2P EO accepted alongside multicast Input Only");
+    uint32_t p2p_o2t = (n >= 8) ? eip_rd_le32(cip + 4) : 0;
+    uint32_t p2p_t2o = (n >= 12) ? eip_rd_le32(cip + 8) : 0;
+    expect(p2p_t2o != 0 && p2p_t2o != mcast_t2o,
+           "P2P EO gets independent T->O connection ID");
+
+    uint8_t out_data[4] = {0x11, 0x22, 0x33, 0x44};
+    if (p2p_o2t != 0) {
+        expect(fu_send_o2t(s, p2p_o2t, 1, 1, out_data, sizeof(out_data)) == 0,
+               "P2P EO O->T sets unicast peer");
+    }
+
+    cap.count = 0;
+    eip_stack_poll(s);
+    int saw_mcast = 0;
+    int saw_p2p = 0;
+    for (int i = 0; i < cap.count && i < 8; i++) {
+        if (cap.pkts[i].conn_id == mcast_t2o &&
+            cap.pkts[i].dst_ip_host == 0xEFC00100u &&
+            cap.pkts[i].dst_port == 2222) {
+            saw_mcast = 1;
+        }
+        if (p2p_t2o != 0 && cap.pkts[i].conn_id == p2p_t2o &&
+            cap.pkts[i].dst_ip_host == 0x7F000001u &&
+            cap.pkts[i].dst_port == 2222) {
+            saw_p2p = 1;
+        }
+    }
+    expect(cap.count == 2 && saw_mcast && saw_p2p,
+           "both multicast IO and P2P EO produce independently");
+
+    /* Closing multicast IO cascade-closes Listen Only, leaving P2P EO up */
+    forward_close(s, sess, 0x7501, ORIG_SERIAL, cip, sizeof(cip));
+    n = fu_forward_open(s, sess, 0, 0x7502, ORIG_SERIAL, 20000,
+                        fu_ncp16(2, 2, 0, 2), 20000, fu_ncp16(1, 2, 0, 10),
+                        path_lo, sizeof(path_lo), cip, sizeof(cip), NULL);
+    expect(n >= 16 && cip[2] == 0x01 && fu_cip_ext(cip, n) == EXT_NO_NON_LO,
+           "Listen Only cascade-closed while P2P EO remains open");
+    expect(eip_stack_class1_up(s) == 1, "P2P EO still active");
+
+    if (p2p_o2t != 0) {
+        forward_close(s, sess, 0x7503, ORIG_SERIAL, cip, sizeof(cip));
+    }
+    expect(eip_stack_class1_up(s) == 0, "class1 down after P2P EO closes");
+    eip_stack_destroy(s);
+}
+
 int main(void)
 {
     test_second_owner_rejected(0);
@@ -1161,6 +1270,7 @@ int main(void)
     test_tcpip_attr8_attr9_and_multicast_group();
     test_listen_only_sharing_mismatch_handover_cascade();
     test_watchdog_cascade_close();
+    test_p2p_eo_with_multicast_input_only();
     if (g_fail) {
         fprintf(stderr, "test_eip_t11_5: FAILED\n");
         return 1;
