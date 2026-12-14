@@ -611,7 +611,6 @@ def test_server_bit_batch_up_to_7168(slmp_dut, command, points):
 # ---------------------------------------------------------------- 구동 모델 (docs/design.md 1장 5항)
 # SLMP 는 요청-응답형이라 사이클이 없다. 서버(시뮬) 응답 지연은 cycle_ms 와 무관해야 한다.
 # 판정: pymcprotocol 이 잰 왕복 시간 (cycle_ms=1000, 상한 100ms — Modbus 오라클과 같은 기준).
-@known_defect("A20261008-3", "서버가 cycle_ms 마다만 요청을 확인한다 (cycle_ms=1000 이면 응답이 최대 ~1초 늦음). 요청-응답형은 도착 즉시 응답해야 한다")
 def test_server_response_does_not_wait_for_cycle(slmp_app):
     app, plc = slmp_app([
         {"name": "p", "access": "readwrite", "data_type": "uint16",

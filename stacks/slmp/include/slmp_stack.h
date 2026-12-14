@@ -1,6 +1,7 @@
 #ifndef SLMP_STACK_H
 #define SLMP_STACK_H
 
+#include <poll.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -49,8 +50,11 @@ void slmp_stack_destroy(slmp_stack_t *s);
 int slmp_stack_start(slmp_stack_t *s);
 void slmp_stack_stop(slmp_stack_t *s);
 void slmp_stack_poll(slmp_stack_t *s);
+int slmp_stack_wait_fds(slmp_stack_t *s, struct pollfd *fds, int cap,
+                        int *timeout_ms);
 
 int slmp_stack_connected(const slmp_stack_t *s);
+int slmp_stack_client_backoff_ms(const slmp_stack_t *s);
 const slmp_cfg_t *slmp_stack_cfg(const slmp_stack_t *s);
 
 /* Resolve symbolic device name ("D","M","X","ZR","0xA8",…) → binary code.

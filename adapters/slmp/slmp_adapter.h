@@ -10,7 +10,8 @@
  *   role (client|server), plc_ip|ip|host, bind_ip, port,
  *   network_no, pc_no, dest_module_io|io_no, dest_multidrop|station_no,
  *   monitoring_timer, timeout_ms, frame ("3E"|"3E_binary"),
- *   map_words, map_bits, max_clients,
+ *   map_words, map_bits, max_clients, idle_timeout_ms, max_conn_per_ip,
+ *   poll_interval_ms (client 선택, ms; 미지정/0 이면 cycle_ms 동작),
  *   layout ("melsec"|"legacy")
  *     생략 또는 melsec: 32/64비트 기본 CDAB, 문자열은 앞 문자가 하위 바이트.
  *     legacy: 예전 기본(ABCD, 앞 문자가 상위 바이트). protocol_params 에
