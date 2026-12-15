@@ -176,7 +176,7 @@
 | 148 | A20261203-1 | EIP 입문서에 남은 낡은 서술 7곳 (ACD State, O→T ID 에코, transport 검사, SendUnitData 상태, T→O 목적지 고정, FO 실패 general, EDS Param1) | `docs/` | 없음 | 출처 #261 제안 1~7, 보고서 [audits/20261203-eip-primer-followups.md](audits/20261203-eip-primer-followups.md). 문서만 |
 | 149 | A20261206-1 | Modbus 입문서의 서버 타이밍 서술 3곳 (§6.8 주기적 폴링 서버, §9.7 표, 부록 D 17행) 이 #269 (이벤트 구동) 뒤 낡음 | `docs/` | 없음 | 출처 #269 제안, 보고서 [audits/20261206-fuzz.md](audits/20261206-fuzz.md). 문서만 |
 | 150 | A20261207-1 | EIP LLDP TTL 을 `uint16×uint16` 을 `int` 로 곱해 signed overflow (UB), 65535 초과 시 TTL 잘림 — CIP Set_Attribute_Single 0x109 Attr 2/3 로 원격에서 설정 가능, `fuzz` job 확률적 FAIL (높음) | `stacks/ethernetip/`, `tests/` | 없음 | 출처 #274 제안, 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md) |
-| 151 | A20261207-2 | EIP·PN 입문서 낡은 서술 4곳 — `ethernetip.md` 5.7 Forward Close IP 검사 없음·6.7 "없어도 성공", `profinet.md` 0.5·0.11 기본 MAC (#272·#275 뒤) | `docs/` | 없음 | 출처 #272 발견 1·2, #275 발견 2. 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md). 문서만 |
+| 151 | A20261207-2 | EIP·PN 입문서 낡은 서술 4곳 — `ethernetip.md` 5.7 Forward Close IP 검사 없음·6.7 "없어도 성공", `profinet.md` 0.5·0.11 기본 MAC (#272·#275 뒤) | `docs/` | 없음 | 출처 #272 발견 1·2, #275 발견 2. 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md). 문서만. 추가 (2026-12-15): #289 뒤 `ethernetip.md` 1231-1234 (경로 해석)·1622-1624 (Input/Listen Only·멀티캐스트)·2243·2275 도 함께 ([audits/20261215-proposals.md](audits/20261215-proposals.md)) |
 | 152 | A20261212-1 | `fuzz_pn_eth` O→T 주입이 CycleCounter 를 늘 1 로 보내 #290 뒤 두 번째 입력부터 O→T 소비 경로에 닿지 않음 (낮음) | `tests/` | 없음 | 출처 #290 "발견한 다른 문제". 보고서 [audits/20261212-proposals.md](audits/20261212-proposals.md). `tests/fuzz/fuzz_pn_eth.c` 만 |
 | 153 | A20261213-1 | Modbus 서버 이벤트 루프가 응답을 읽지 않는 마스터 하나로 CPU 를 다 씀 (tx 꼬리가 남아도 POLLIN 대기, #269 회귀) (중간) | `stacks/modbus/`, `tests/` | A20261213-1 | 2026-12-13 감사 (opus). 보고서 [audits/20261213-modbus.md](audits/20261213-modbus.md). 오라클 `test_modbus_audit_20261213.py` |
 | 154 | A20261213-2 | Modbus 클라이언트가 PDU 주소 10000 이상을 읽지도 쓰지도 못함 (미러 범위 `MB_MAP_REGS_MAX`, SunSpec 40000 불가) (중간) | `stacks/modbus/`, `tests/` (필요하면 `adapters/modbus/`) | A20261213-2 | 같은 보고서. SLMP 큐 71·72 와 같은 유형 |
@@ -184,7 +184,7 @@
 | 156 | A20261213-4 | Modbus 클라이언트 `unit_id` 0 을 1 로, 256 이상을 잘라 보냄 (0 은 그대로, 0..255 밖은 fb_open 실패) (중간) | `stacks/modbus/`, `tests/` | A20261213-4 ×2 | 같은 보고서. 어댑터 범위 거부는 `[Claude 확인 요청]` 으로 |
 | 157 | A20261213-5 | Modbus 클라이언트가 FC 1바이트뿐인 쓰기 응답 (FC05/06/15/16) 을 성공으로 받음 (낮음) | `stacks/modbus/`, `tests/` | A20261213-5 ×4 | 같은 보고서. #244 (A20261004-2) 의 쓰기 쪽 짝 |
 | 158 | A20261213-6 | SLMP 비트필드 포인트 (`bit_count ≤ 8`) 의 `data_type` 이 2바이트 이상이면 바이트 위치가 어긋남 (u16 읽기 `03 00`, 쓰기 시 필드에 0) (중간) | `adapters/slmp/`, `tests/` | 없음 | 출처 #293 "발견한 다른 문제" (검증 담당 재현). 보고서 [audits/20261213-modbus.md](audits/20261213-modbus.md). Modbus T9-2 와 같은 유형 |
-| 159 | A20261214-1 | SLMP 입문서가 #296 이전 비트 단위 상한을 적음 (11.3 "3840점 넘으면 C051", 11.4 "프레임 최대 2048B", 부록 D-1 "1920바이트") | `docs/` | 없음 | 출처 #296 "발견한 다른 문제" 2. 보고서 [audits/20261214-proposals.md](audits/20261214-proposals.md). 문서만 |
+| 159 | A20261214-1 | SLMP 입문서가 #296 이전 비트 단위 상한을 적음 (11.3 "3840점 넘으면 C051", 11.4 "프레임 최대 2048B", 부록 D-1 "1920바이트") | `docs/` | 없음 | 출처 #296 "발견한 다른 문제" 2. 보고서 [audits/20261214-proposals.md](audits/20261214-proposals.md). 문서만. 추가 (2026-12-15, #299 제안): `slmp.md` 309·953-959·1447·1468 의 사이클 구동 서술도 함께 ([audits/20261215-proposals.md](audits/20261215-proposals.md)) |
 
 ## v0.2.0 릴리스 게이트
 
