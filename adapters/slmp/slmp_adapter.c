@@ -4,10 +4,12 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <cJSON.h>
 
@@ -47,6 +49,8 @@ typedef struct {
     slmp_point_t points[MAX_POINTS];
     int point_count;
     int layout_legacy; /* protocol_params.layout = legacy */
+    int poll_interval_ms;
+    uint64_t next_due_ns;
     char last_error[128];
 } slmp_ctx_t;
 
@@ -672,6 +676,15 @@ static int slmp_init(protocol_adapter_t *self, const char *protocol_params_json,
                                                "word_map_size", NULL, 0, &f);
         cfg.map_bits = (uint32_t)json_get_int(params, "map_bits",
                                               "bit_map_size", NULL, 0, &f);
+        int poll_interval_ms = json_get_int(params, "poll_interval_ms",
+                                            "poll_ms", NULL, 0, &f);
+        if (poll_interval_ms < 0) {
+            LOG_ERROR("slmp", "protocol_params.poll_interval_ms 는 0 이상");
+            cJSON_Delete(params);
+            free(ctx);
+            return -EINVAL;
+        }
+        ctx->poll_interval_ms = poll_interval_ms;
 
         int layout_present = 0;
         int layout_legacy = 0;
@@ -731,6 +744,7 @@ static int slmp_init(protocol_adapter_t *self, const char *protocol_params_json,
 static int slmp_connect(protocol_adapter_t *self)
 {
     slmp_ctx_t *ctx = self->ctx;
+    ctx->next_due_ns = 0;
     int rc = slmp_stack_start(ctx->stack);
     if (rc != 0) {
         snprintf(ctx->last_error, sizeof(ctx->last_error),
@@ -953,14 +967,57 @@ static int remote_read_raw(slmp_ctx_t *ctx, const slmp_point_t *pt,
     return rc;
 }
 
+static uint64_t slmp_mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void slmp_schedule_due(slmp_ctx_t *ctx, uint64_t now)
+{
+    uint64_t period = (uint64_t)ctx->poll_interval_ms * 1000000ull;
+    if (ctx->next_due_ns == 0 || now >= ctx->next_due_ns + period) {
+        ctx->next_due_ns = now + period;
+    } else {
+        ctx->next_due_ns += period;
+    }
+}
+
+static int slmp_ms_until(uint64_t now, uint64_t due)
+{
+    uint64_t ms;
+    if (due <= now) {
+        return 0;
+    }
+    ms = (due - now + 999999ull) / 1000000ull;
+    if (ms < 1ull) {
+        ms = 1ull;
+    }
+    if (ms > (uint64_t)INT_MAX) {
+        ms = (uint64_t)INT_MAX;
+    }
+    return (int)ms;
+}
+
 static void slmp_poll_cycle(protocol_adapter_t *self)
 {
     slmp_ctx_t *ctx = self->ctx;
+    int backoff;
     if (!ctx || !ctx->stack) {
+        return;
+    }
+    if (ctx->role == SLMP_ROLE_CLIENT && ctx->poll_interval_ms > 0 &&
+        slmp_mono_ns() < ctx->next_due_ns) {
         return;
     }
     slmp_stack_poll(ctx->stack);
     if (ctx->role != SLMP_ROLE_CLIENT) {
+        return;
+    }
+    backoff = slmp_stack_client_backoff_ms(ctx->stack);
+    if (ctx->poll_interval_ms > 0 && backoff > 0) {
+        ctx->next_due_ns = slmp_mono_ns() + (uint64_t)backoff * 1000000ull;
         return;
     }
     /* Refresh PLC→sensor points (access=write from PLC perspective). */
@@ -987,6 +1044,45 @@ static void slmp_poll_cycle(protocol_adapter_t *self)
             }
         }
     }
+    if (ctx->poll_interval_ms > 0) {
+        slmp_schedule_due(ctx, slmp_mono_ns());
+    }
+}
+
+static int slmp_wait_fds(protocol_adapter_t *self, struct pollfd *fds, int cap,
+                         int *timeout_ms)
+{
+    slmp_ctx_t *ctx;
+    uint64_t now;
+    uint64_t due;
+    int backoff;
+    if (!self || !timeout_ms) {
+        return -1;
+    }
+    ctx = self->ctx;
+    if (!ctx || !ctx->stack) {
+        return -1;
+    }
+    if (ctx->role == SLMP_ROLE_SERVER) {
+        return slmp_stack_wait_fds(ctx->stack, fds, cap, timeout_ms);
+    }
+    /* 클라이언트가 주기를 지정하지 않으면 cycle_ms 경로. */
+    if (ctx->poll_interval_ms <= 0) {
+        return -1;
+    }
+    (void)fds;
+    (void)cap;
+    now = slmp_mono_ns();
+    due = ctx->next_due_ns;
+    backoff = slmp_stack_client_backoff_ms(ctx->stack);
+    if (backoff > 0) {
+        uint64_t bdue = now + (uint64_t)backoff * 1000000ull;
+        if (bdue > due) {
+            due = bdue;
+        }
+    }
+    *timeout_ms = slmp_ms_until(now, due);
+    return 0;
 }
 
 static int app_from_wire(const slmp_point_t *pt, const uint8_t *wire,
@@ -1294,6 +1390,7 @@ protocol_adapter_t *slmp_adapter_create(void)
     a->connect = slmp_connect;
     a->disconnect = slmp_disconnect;
     a->poll_cycle = slmp_poll_cycle;
+    a->wait_fds = slmp_wait_fds;
     a->read_point = slmp_read_point;
     a->write_point = slmp_write_point;
     a->health = slmp_health;

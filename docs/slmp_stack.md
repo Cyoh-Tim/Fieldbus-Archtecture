@@ -219,6 +219,7 @@ stacks/slmp/src/slmp_stack.c   ← TCP, Binary 3E, 디바이스 맵, batch R/W
 | `bind_ip` / `max_clients` | server 전용 | 시뮬 리슨 |
 | `idle_timeout_ms` | server 전용 | 유휴 TCP 해제. 기본 60000 |
 | `max_conn_per_ip` | server 전용 | 소스 IPv4 당 상한. 기본 4 |
+| `poll_interval_ms` | client 선택 (ms) | PLC→센서(`access=write`/`readwrite`) 폴링 주기(`poll_ms` 별칭). 생략·0 이면 `cycle_ms` 동작 |
 | `map_words` / `map_bits` | 로컬 맵 크기 | 서버/캐시 용량 |
 
 ### 6.2 points 예시가 하는 일
@@ -278,18 +279,26 @@ main
   → adapter_registry "slmp" → slmp_adapter_create()
   → init(protocol_params, points)   # JSON 파싱, stack create, map ensure
   → connect()                       # client: TCP connect / server: listen
-  → 매 cycle_ms:
-        poll_cycle()
-          → slmp_stack_poll()       # server면 accept/요청 처리
-          → access=write 포인트들 remote batch read → 로컬 캐시
+  → 구동 루프 (core/fb_api.c):
+      [server(시뮬)]
+        wait_fds() → slmp_stack_wait_fds()
+          - 가용 슬롯이 있으면 listen fd(POLLIN), 연결 소켓은 응답 꼬리 남으면 POLLOUT 만 / 아니면 POLLIN
+          - idle_timeout_ms 기반 타임아웃(-1 또는 잔여 ms)
+        소켓 이벤트 / 타임아웃 시 poll_cycle() → slmp_stack_poll() (즉시 응답·유휴 정리)
+      [client]
+        - write_point() 는 access=read/readwrite 를 즉시 remote_sync_write 로 전송
+        - poll_interval_ms > 0: wait_fds() 로 next_due_ns(또는 재연결 백오프) 까지 대기 후
+          access=write/readwrite 포인트 batch read → 로컬 캐시
+        - poll_interval_ms 생략/0: 기존 매 cycle_ms 마다 poll_cycle() 경로 유지
   → 앱/상위 로직이 read_point / write_point 호출
 ```
 
-> **구동 모델 방향**: SLMP 는 요청-응답형이라 사이클 개념이 없다. 위처럼
-> `cycle_ms`(8ms) 마다 batch read 하는 현재 방식은 지양한다. client 는 앱 쓰기를
-> 즉시 PLC 에 전송하고, PLC → 센서 값 읽기만 현장이 요구하는 갱신 주기로 폴링한다.
-> server(시뮬)는 소켓 이벤트로 즉시 응답한다. 근거와 인터페이스(`wait_fds`)는
-> `docs/design.md` 1장 5항.
+> **구동 모델 근거**: SLMP 는 요청-응답형이라 사이클 개념이 없다. server(시뮬) 는
+> `slmp_wait_fds()` → `slmp_stack_wait_fds()` 를 통해 소켓 이벤트로 즉시 응답한다
+> (응답 꼬리가 남은 연결은 `POLLOUT` 만 등록해 바쁜 루프를 피한다). client 는 앱 쓰기를
+> 즉시 PLC 에 전송하며, PLC → 센서 값 읽기는 `protocol_params.poll_interval_ms` 로
+> `cycle_ms` 와 분리할 수 있다(미지정 시 하위 호환을 위해 `cycle_ms` 유지). 상세 인터페이스
+> 는 `docs/design.md` 1장 5항.
 
 client 연결 실패 시 `connect()` 가 음수 errno 스타일로 실패한다.
 실 PLC 없이 `example.slmp.json` 을 띄우면 `plc_ip` 타임아웃이 정상이다.

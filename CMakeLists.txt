@@ -341,6 +341,9 @@ if(ENABLE_SLMP_TESTS)
         target_include_directories(test_slmp_t10_4 PRIVATE
             stacks/slmp/include include core adapters/slmp)
         target_link_libraries(test_slmp_t10_4 PRIVATE adapter_slmp m)
+        add_executable(test_slmp_t_a20261008_3_timing tests/test_slmp_t_a20261008_3_timing.c)
+        target_include_directories(test_slmp_t_a20261008_3_timing PRIVATE include)
+        target_link_libraries(test_slmp_t_a20261008_3_timing PRIVATE fieldbus Threads::Threads)
     endif()
 endif()
 
@@ -415,6 +418,8 @@ if(ENABLE_SLMP_TESTS)
         add_test(NAME test_slmp_adapter COMMAND test_slmp_adapter)
         add_test(NAME test_slmp_t10_3 COMMAND test_slmp_t10_3)
         add_test(NAME test_slmp_t10_4 COMMAND test_slmp_t10_4)
+        add_test(NAME test_slmp_t_a20261008_3_timing COMMAND test_slmp_t_a20261008_3_timing)
+        set_tests_properties(test_slmp_t_a20261008_3_timing PROPERTIES LABELS "timing" TIMEOUT 30)
     endif()
 endif()
 
@@ -518,7 +523,7 @@ if(ENABLE_MB_TESTS)
                       EXCLUDE test_mb_t_a20261008_2_timing)
 endif()
 if(ENABLE_SLMP_TESTS)
-    fb_add_item_tests(slmp slmp_stack stacks/slmp/include EXCLUDE test_slmp_t10_3 test_slmp_t10_4
+    fb_add_item_tests(slmp slmp_stack stacks/slmp/include EXCLUDE test_slmp_t10_3 test_slmp_t10_4 test_slmp_t_a20261008_3_timing
                       LIBS Threads::Threads)
 endif()
 

@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -35,6 +36,9 @@ typedef struct {
     uint64_t last_rx_ns;
     uint8_t rx[SLMP_FRAME_MAX];
     size_t rx_len;
+    uint8_t tx[SLMP_FRAME_MAX];
+    size_t tx_len;
+    size_t tx_off;
 } slmp_client_t;
 
 struct slmp_stack {
@@ -1351,6 +1355,8 @@ void slmp_stack_stop(slmp_stack_t *s)
             close(s->clients[i].fd);
             s->clients[i].fd = -1;
             s->clients[i].rx_len = 0;
+            s->clients[i].tx_len = 0;
+            s->clients[i].tx_off = 0;
             s->clients[i].peer_ip = 0;
             s->clients[i].last_rx_ns = 0;
         }
@@ -1369,6 +1375,8 @@ static void slmp_close_client(slmp_client_t *c)
     }
     c->fd = -1;
     c->rx_len = 0;
+    c->tx_len = 0;
+    c->tx_off = 0;
     c->peer_ip = 0;
     c->last_rx_ns = 0;
 }
@@ -1432,13 +1440,116 @@ static void server_accept(slmp_stack_t *s)
         s->clients[slot].fd = cfd;
         s->clients[slot].peer_ip = ip;
         s->clients[slot].rx_len = 0;
+        s->clients[slot].tx_len = 0;
+        s->clients[slot].tx_off = 0;
         s->clients[slot].last_rx_ns = slmp_now_ns();
         LOG_INFO("slmp", "server accept client fd=%d slot=%d", cfd, slot);
     }
 }
 
+static int flush_tx(slmp_client_t *c)
+{
+    while (c->tx_off < c->tx_len) {
+        ssize_t w = send(c->fd, c->tx + c->tx_off, c->tx_len - c->tx_off,
+                         MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return 1;
+            }
+            return -1;
+        }
+        if (w == 0) {
+            return -1;
+        }
+        c->tx_off += (size_t)w;
+    }
+    c->tx_len = 0;
+    c->tx_off = 0;
+    return 0;
+}
+
+static int send_response(slmp_client_t *c, const uint8_t *resp,
+                         size_t resp_len)
+{
+    size_t off = 0;
+    while (off < resp_len) {
+        ssize_t w = send(c->fd, resp + off, resp_len - off, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                size_t rem = resp_len - off;
+                if (rem > sizeof(c->tx)) {
+                    return -1;
+                }
+                memcpy(c->tx, resp + off, rem);
+                c->tx_len = rem;
+                c->tx_off = 0;
+                return 1;
+            }
+            return -1;
+        }
+        if (w == 0) {
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    return 0;
+}
+
+static int serve_rx_frames(slmp_stack_t *s, slmp_client_t *c)
+{
+    while (c->rx_len >= 9) {
+        uint16_t data_len = rd_le16(c->rx + 7);
+        size_t need = 9u + (size_t)data_len;
+        if (need < 9 || need > SLMP_FRAME_MAX) {
+            return -1;
+        }
+        if (c->rx_len < need) {
+            break;
+        }
+        uint8_t resp[SLMP_FRAME_MAX];
+        size_t resp_len = 0;
+        int hrc = slmp_stack_handle_request(s, c->rx, need, resp, sizeof(resp),
+                                            &resp_len);
+        memmove(c->rx, c->rx + need, c->rx_len - need);
+        c->rx_len -= need;
+        if (hrc == 0 && resp_len > 0) {
+            int src = send_response(c, resp, resp_len);
+            if (src != 0) {
+                return src;
+            }
+        }
+    }
+    return 0;
+}
+
 static void serve_client(slmp_stack_t *s, slmp_client_t *c)
 {
+    if (c->tx_len > c->tx_off) {
+        int frc = flush_tx(c);
+        if (frc < 0) {
+            slmp_close_client(c);
+            return;
+        }
+        if (frc > 0) {
+            return;
+        }
+    }
+
+    int rrc = serve_rx_frames(s, c);
+    if (rrc < 0) {
+        slmp_close_client(c);
+        return;
+    }
+    if (rrc > 0) {
+        return;
+    }
+
     for (;;) {
         if (c->rx_len >= SLMP_FRAME_MAX) {
             slmp_close_client(c);
@@ -1459,29 +1570,13 @@ static void serve_client(slmp_stack_t *s, slmp_client_t *c)
         c->rx_len += (size_t)n;
         c->last_rx_ns = slmp_now_ns();
 
-        while (c->rx_len >= 9) {
-            uint16_t data_len = rd_le16(c->rx + 7);
-            size_t need = 9u + (size_t)data_len;
-            if (need < 9 || need > SLMP_FRAME_MAX) {
-                slmp_close_client(c);
-                return;
-            }
-            if (c->rx_len < need) {
-                break;
-            }
-            uint8_t resp[SLMP_FRAME_MAX];
-            size_t resp_len = 0;
-            if (slmp_stack_handle_request(s, c->rx, need, resp, sizeof(resp),
-                                          &resp_len) == 0 &&
-                resp_len > 0) {
-                ssize_t w = send(c->fd, resp, resp_len, MSG_NOSIGNAL);
-                if (w != (ssize_t)resp_len) {
-                    slmp_close_client(c);
-                    return;
-                }
-            }
-            memmove(c->rx, c->rx + need, c->rx_len - need);
-            c->rx_len -= need;
+        rrc = serve_rx_frames(s, c);
+        if (rrc < 0) {
+            slmp_close_client(c);
+            return;
+        }
+        if (rrc > 0) {
+            return;
         }
     }
 }
@@ -1507,4 +1602,112 @@ void slmp_stack_poll(slmp_stack_t *s)
             slmp_close_client(&s->clients[i]);
         }
     }
+}
+
+int slmp_stack_client_backoff_ms(const slmp_stack_t *s)
+{
+    uint64_t now;
+    uint64_t left;
+    uint64_t ms;
+    if (!s || s->cfg.role != SLMP_ROLE_CLIENT) {
+        return 0;
+    }
+    if (s->connected && s->sockfd >= 0) {
+        return 0;
+    }
+    if (s->reconnect_not_before_ns == 0) {
+        return 0;
+    }
+    now = slmp_now_ns();
+    if (now >= s->reconnect_not_before_ns) {
+        return 0;
+    }
+    left = s->reconnect_not_before_ns - now;
+    ms = (left + 999999ull) / 1000000ull;
+    if (ms < 1ull) {
+        ms = 1ull;
+    }
+    if (ms > (uint64_t)INT_MAX) {
+        ms = (uint64_t)INT_MAX;
+    }
+    return (int)ms;
+}
+
+static int slmp_timeout_from_deadline(uint64_t now, uint64_t deadline)
+{
+    uint64_t ms;
+    if (now > deadline) {
+        return 0;
+    }
+    ms = (deadline - now + 999999ull) / 1000000ull;
+    if (ms < 1ull) {
+        ms = 1ull;
+    }
+    if (ms > (uint64_t)INT_MAX) {
+        ms = (uint64_t)INT_MAX;
+    }
+    return (int)ms;
+}
+
+int slmp_stack_wait_fds(slmp_stack_t *s, struct pollfd *fds, int cap,
+                        int *timeout_ms)
+{
+    int n = 0;
+    int active = 0;
+    int have_deadline = 0;
+    uint64_t now;
+    uint64_t soonest = 0;
+    uint64_t idle_ns;
+    int i;
+    if (!s || !timeout_ms) {
+        return -EINVAL;
+    }
+    if (s->cfg.role != SLMP_ROLE_SERVER || s->sockfd < 0) {
+        return -1;
+    }
+    if (!fds || cap < 1) {
+        return -1;
+    }
+    *timeout_ms = -1;
+    active = slmp_count_active(s);
+    if (active < s->cfg.max_clients) {
+        fds[n].fd = s->sockfd;
+        fds[n].events = POLLIN;
+        fds[n].revents = 0;
+        n++;
+    }
+    now = slmp_now_ns();
+    idle_ns = (uint64_t)s->cfg.idle_timeout_ms * 1000000ull;
+    for (i = 0; i < SLMP_CLIENTS_MAX; i++) {
+        slmp_client_t *c = &s->clients[i];
+        uint64_t deadline;
+        if (c->fd < 0) {
+            continue;
+        }
+        if (n < cap) {
+            fds[n].fd = c->fd;
+            /* Queue tail present: wait ONLY for POLLOUT so unread pipelined
+             * requests in kernel rx buffer cannot trigger a busy loop. */
+            fds[n].events = (c->tx_len > c->tx_off) ? POLLOUT : POLLIN;
+            fds[n].revents = 0;
+            n++;
+        } else {
+            LOG_WARN("slmp", "wait_fds cap %d drops client fd", cap);
+        }
+        if (c->last_rx_ns != 0 && idle_ns > 0) {
+            deadline = c->last_rx_ns + idle_ns;
+            if (!have_deadline || deadline < soonest) {
+                soonest = deadline;
+                have_deadline = 1;
+            }
+        }
+    }
+    if (active > 0 && s->cfg.idle_timeout_ms > 0) {
+        if (!have_deadline) {
+            *timeout_ms = s->cfg.idle_timeout_ms;
+        } else {
+            *timeout_ms = slmp_timeout_from_deadline(now, soonest);
+        }
+    }
+    return n;
 }
