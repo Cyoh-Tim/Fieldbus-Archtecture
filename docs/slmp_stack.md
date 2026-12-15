@@ -213,8 +213,8 @@ stacks/slmp/src/slmp_stack.c   ← TCP, Binary 3E, 디바이스 맵, batch R/W
 | `pc_no` | PC 번호 | `255` = 자국 (`0xFF`) |
 | `dest_module_io` | 대상 모듈 I/O | `1023` = `0x03FF` CPU |
 | `dest_multidrop` | 멀티드롭 국번 | 보통 0 |
-| `monitoring_timer` | 대기 시간 | **250ms 단위**. 16 → 4초 |
-| `timeout_ms` | 소켓 I/O 타임아웃 | 기본 1000 |
+| `monitoring_timer` | 감시 시간 | **250ms 단위**. `0` → 기본 `16` (4초) |
+| `timeout_ms` | 소켓 타임아웃 | 기본 1000. `connect()` 대기는 이 값 그대로, client 응답 대기는 `max(timeout_ms, monitoring_timer × 250 + 1000)` |
 | `frame` | 프레임 종류 | `"3E"` 만 동작. 그 외 거절 |
 | `bind_ip` / `max_clients` | server 전용 | 시뮬 리슨 |
 | `idle_timeout_ms` | server 전용 | 유휴 TCP 해제. 기본 60000 |
@@ -300,7 +300,10 @@ main
 > `cycle_ms` 와 분리할 수 있다(미지정 시 하위 호환을 위해 `cycle_ms` 유지). 상세 인터페이스
 > 는 `docs/design.md` 1장 5항.
 
-client 연결 실패 시 `connect()` 가 음수 errno 스타일로 실패한다.
+client `connect()`(및 송신) 대기는 사용자 `timeout_ms`(기본 1000 ms)를 그대로 쓰고,
+요청 후 응답 대기는 모듈의 감시 타이머 만료 이상 응답(엔드 코드)을 받을 수 있도록
+내부 값 `max(timeout_ms, monitoring_timer × 250 + 1000)` ms 를 쓴다(`cfg.timeout_ms` 를
+덮어쓰지 않는다). 연결 실패 시 `connect()` 가 음수 errno 스타일로 실패한다.
 실 PLC 없이 `example.slmp.json` 을 띄우면 `plc_ip` 타임아웃이 정상이다.
 
 랩에서 PLC 없이 프레임/매핑만 검증하려면:

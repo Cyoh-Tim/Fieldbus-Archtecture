@@ -24,8 +24,8 @@ typedef struct {
     uint8_t pc_no;
     uint16_t dest_module_io; /* default 0x03FF (CPU) */
     uint8_t dest_multidrop;
-    uint16_t monitoring_timer; /* units of 250 ms; 0 = wait forever */
-    int timeout_ms;
+    uint16_t monitoring_timer; /* units of 250 ms; 0 = substituted with 0x0010 */
+    int timeout_ms; /* connect/send wait (ms); client response >= monitor+1000 */
     int max_clients; /* server role */
     int idle_timeout_ms; /* drop idle TCP clients; 0 = 60000 */
     int max_conn_per_ip; /* per-source IPv4 cap; 0 = 4 */

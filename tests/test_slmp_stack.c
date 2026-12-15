@@ -729,7 +729,7 @@ static void test_t10_2_stale_response_after_timeout(void)
     late_srv_t srv;
     memset(&srv, 0, sizeof(srv));
     srv.lfd = -1;
-    srv.late_ms = 800;
+    srv.late_ms = 1500;
     srv.d0_value = 0x1111;
     srv.d1_value = 0x2222;
     atomic_init(&srv.stop, 0);
@@ -759,7 +759,7 @@ static void test_t10_2_stale_response_after_timeout(void)
     snprintf(cfg.plc_ip, sizeof(cfg.plc_ip), "127.0.0.1");
     cfg.pc_no = 0xFF;
     cfg.dest_module_io = 0x03FF;
-    /* 1 tick = 250 ms, equal to timeout_ms so the socket wait is not raised. */
+    /* 1 tick = 250 ms; response wait is monitor + 1000 = 1250 ms. */
     cfg.monitoring_timer = 1;
     cfg.timeout_ms = 250;
 
@@ -851,14 +851,16 @@ static void test_t10_2_timeout_not_shorter_than_monitor(void)
     cfg.timeout_ms = 1000;
     slmp_stack_t *s = slmp_stack_create(&cfg);
     const slmp_cfg_t *got = slmp_stack_cfg(s);
-    if (!s || !got || got->timeout_ms < 16 * 250) {
+    if (!s || !got || got->timeout_ms != 1000) {
         fprintf(stderr,
-                "FAIL: timeout_ms %d is shorter than monitoring timer %d ms\n",
-                got ? got->timeout_ms : -1, 16 * 250);
+                "FAIL: cfg.timeout_ms %d overwritten (want user value 1000)\n",
+                got ? got->timeout_ms : -1);
         g_fail = 1;
     }
     slmp_stack_destroy(s);
 
+    /* Even when timeout_ms matches monitoring_timer, cfg.timeout_ms stays 250
+     * (connect wait) while response wait extends to monitor_ms + 1000 ms. */
     memset(&cfg, 0, sizeof(cfg));
     cfg.role = SLMP_ROLE_CLIENT;
     cfg.frame = SLMP_FRAME_3E_BINARY;
@@ -869,12 +871,60 @@ static void test_t10_2_timeout_not_shorter_than_monitor(void)
     got = slmp_stack_cfg(s);
     if (!s || !got || got->timeout_ms != 250) {
         fprintf(stderr,
-                "FAIL: timeout_ms %d changed when it already matched the "
-                "monitoring timer\n",
+                "FAIL: timeout_ms %d changed when it matched monitoring timer\n",
                 got ? got->timeout_ms : -1);
         g_fail = 1;
     }
     slmp_stack_destroy(s);
+
+    late_srv_t srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.lfd = -1;
+    srv.late_ms = 400; /* > 250 ms monitor_ms, < 1250 ms monitor_ms + 1000 */
+    srv.d0_value = 0x1234;
+    srv.d1_value = 0x5678;
+    atomic_init(&srv.stop, 0);
+    atomic_init(&srv.late_sent, 0);
+    atomic_init(&srv.accepts, 0);
+    atomic_init(&srv.inflight, 0);
+    if (late_srv_listen(&srv) != 0) {
+        fprintf(stderr, "FAIL: A20261012-1 listen\n");
+        g_fail = 1;
+        return;
+    }
+    pthread_t acc;
+    memset(&acc, 0, sizeof(acc));
+    int acc_started = pthread_create(&acc, NULL, late_accept_main, &srv) == 0;
+    if (!acc_started) {
+        fprintf(stderr, "FAIL: A20261012-1 accept thread\n");
+        g_fail = 1;
+        late_srv_stop(&srv, acc, 0);
+        return;
+    }
+    cfg.port = srv.port;
+    s = slmp_stack_create(&cfg);
+    if (!s || slmp_stack_start(s) != 0) {
+        fprintf(stderr, "FAIL: A20261012-1 client start\n");
+        g_fail = 1;
+        slmp_stack_destroy(s);
+        late_srv_stop(&srv, acc, acc_started);
+        return;
+    }
+    slmp_range_t d0 = {.addr = {.device_code = SLMP_DEV_D,
+                                .head = 0,
+                                .unit = SLMP_ACCESS_WORD},
+                       .quantity = 1};
+    uint8_t out[4] = {0};
+    size_t out_len = 0;
+    int rc = slmp_stack_client_batch_read(s, &d0, out, sizeof(out), &out_len);
+    if (rc != 0 || out_len != 2 || out[0] != 0x12 || out[1] != 0x34) {
+        fprintf(stderr,
+                "FAIL: equal timeout_ms=250 dropped reply at 400 ms (rc=%d)\n",
+                rc);
+        g_fail = 1;
+    }
+    slmp_stack_destroy(s);
+    late_srv_stop(&srv, acc, acc_started);
 }
 
 static void expect_mem(const char *msg, const uint8_t *got, size_t glen,
