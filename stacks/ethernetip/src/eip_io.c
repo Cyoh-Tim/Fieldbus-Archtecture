@@ -87,8 +87,13 @@ int eip_io_handle_udp(eip_stack_t *s, const uint8_t *frame, size_t len,
      * connections (before A20261018-2) still carry 2 + output_size on
      * the wire.
      */
-    size_t expected_len =
-        2u + (c->o2t_run_idle ? 4u : 0u) + (size_t)s->output_size;
+    size_t expected_len;
+    if (c->conn_kind != EIP_CONN_EO) {
+        /* Input Only / Listen Only heartbeat O->T carries only 2-byte CIP seq. */
+        expected_len = 2u;
+    } else {
+        expected_len = 2u + (c->o2t_run_idle ? 4u : 0u) + (size_t)s->output_size;
+    }
     if (payload_len != expected_len) {
         LOG_WARN("ethernetip",
                  "Class1 O->T length %zu != expected %zu (o2t_size=%u, "
@@ -107,6 +112,17 @@ int eip_io_handle_udp(eip_stack_t *s, const uint8_t *frame, size_t len,
         c->peer_ip = src_ip;
         c->peer_udp_port = src_port;
         c->t2o_dst_fixed = 1;
+    }
+
+    if (c->conn_kind != EIP_CONN_EO) {
+        uint16_t cip_seq = eip_rd_le16(payload);
+        c->last_rx_ns = eip_now_ns();
+        c->o2t_seen = 1;
+        if (!c->o2t_cip_valid || cip_seq != c->o2t_cip_seq) {
+            c->o2t_cip_seq = cip_seq;
+            c->o2t_cip_valid = 1;
+        }
+        return 0;
     }
 
     const uint8_t *data = payload;
@@ -161,6 +177,51 @@ int eip_io_handle_udp(eip_stack_t *s, const uint8_t *frame, size_t len,
     return 0;
 }
 
+void eip_class1_close_conn(eip_stack_t *s, eip_class1_conn_t *c)
+{
+    if (!s || !c || !c->in_use) {
+        return;
+    }
+    int was_mcast_producer = c->t2o_multicast && c->t2o_producer;
+    uint32_t saved_t2o_id = c->t2o_conn_id;
+    uint32_t saved_t2o_seq = c->t2o_seq;
+    uint64_t saved_last_tx = c->last_tx_ns;
+
+    c->in_use = 0;
+    c->exclusive_owner = 0;
+    c->t2o_producer = 0;
+
+    if (!was_mcast_producer) {
+        return;
+    }
+
+    for (int i = 0; i < EIP_CLASS1_CONN_MAX; i++) {
+        eip_class1_conn_t *other = &s->class1[i];
+        if (!other->in_use || other == c) {
+            continue;
+        }
+        if (other->t2o_multicast && other->conn_kind != EIP_CONN_LISTEN_ONLY) {
+            other->t2o_producer = 1;
+            other->t2o_conn_id = saved_t2o_id;
+            other->t2o_seq = saved_t2o_seq;
+            other->last_tx_ns = saved_last_tx;
+            return;
+        }
+    }
+
+    for (int i = 0; i < EIP_CLASS1_CONN_MAX; i++) {
+        eip_class1_conn_t *lo = &s->class1[i];
+        if (lo->in_use && lo->conn_kind == EIP_CONN_LISTEN_ONLY) {
+            LOG_INFO("ethernetip",
+                     "Closing Listen Only conn O->T=%u: multicast producer closed",
+                     lo->o2t_conn_id);
+            lo->in_use = 0;
+            lo->exclusive_owner = 0;
+            lo->t2o_producer = 0;
+        }
+    }
+}
+
 void eip_io_watchdog(eip_stack_t *s)
 {
     uint64_t now = eip_now_ns();
@@ -187,7 +248,7 @@ void eip_io_watchdog(eip_stack_t *s)
             LOG_WARN("ethernetip",
                      "Class1 watchdog: conn_id O->T=%u timed out after %uus",
                      c->o2t_conn_id, wd);
-            c->in_use = 0;
+            eip_class1_close_conn(s, c);
             s->class1_timeouts++;
         }
     }
@@ -198,7 +259,7 @@ void eip_io_produce(eip_stack_t *s)
     uint64_t now = eip_now_ns();
     for (int i = 0; i < EIP_CLASS1_CONN_MAX; i++) {
         eip_class1_conn_t *c = &s->class1[i];
-        if (!c->in_use || c->peer_udp_port == 0) {
+        if (!c->in_use || !c->t2o_producer || c->peer_udp_port == 0) {
             continue;
         }
         uint32_t rpi = c->t2o_rpi_us ? c->t2o_rpi_us : s->cfg.rpi_us;

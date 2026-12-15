@@ -101,6 +101,17 @@ eip_stack_t *eip_stack_create(const eip_cfg_t *cfg)
     if (s->cfg.config_assembly == 0) {
         s->cfg.config_assembly = EIP_ASM_CONFIG_DEFAULT;
     }
+    if (s->cfg.input_assembly == EIP_HB_INPUT_ONLY ||
+        s->cfg.input_assembly == EIP_HB_LISTEN_ONLY ||
+        s->cfg.output_assembly == EIP_HB_INPUT_ONLY ||
+        s->cfg.output_assembly == EIP_HB_LISTEN_ONLY ||
+        s->cfg.config_assembly == EIP_HB_INPUT_ONLY ||
+        s->cfg.config_assembly == EIP_HB_LISTEN_ONLY) {
+        LOG_ERROR("ethernetip",
+                  "assembly ID collides with reserved heartbeat point 152/153");
+        free(s);
+        return NULL;
+    }
     if (s->cfg.input_size == 0) {
         s->cfg.input_size = 32;
     }
@@ -250,6 +261,20 @@ static int bind_udp(eip_stack_t *s)
         int e = errno;
         close(fd);
         return -e;
+    }
+    unsigned char ttl = 1;
+    if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) < 0) {
+        LOG_WARN("ethernetip", "setsockopt IP_MULTICAST_TTL=1 failed (errno=%d)",
+                 errno);
+    }
+    if (ip != 0) {
+        struct in_addr mif;
+        mif.s_addr = htonl(ip);
+        if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mif, sizeof(mif)) <
+            0) {
+            LOG_WARN("ethernetip",
+                     "setsockopt IP_MULTICAST_IF failed (errno=%d)", errno);
+        }
     }
     set_nonblock(fd);
     s->udp_fd = fd;

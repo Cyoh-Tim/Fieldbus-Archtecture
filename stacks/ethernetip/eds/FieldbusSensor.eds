@@ -69,7 +69,7 @@ Assem150 =
 [Connection Manager]
 Connection1 =
     0x04010002,         $ trigger & transport: Class 1, cyclic, exclusive owner
-    0x44440405,         $ O->T 32-bit Run/Idle, T->O P2P only
+    0x44640405,         $ O->T 32-bit Run/Idle, T->O P2P or Multicast
     Param2,,Assem101,   $ O->T RPI, size, format
     Param2,,Assem150,   $ T->O RPI, size, format
     ,,                  $ config 1 size, format
@@ -77,6 +77,26 @@ Connection1 =
     "Exclusive Owner",  $ name
     "",                 $ help
     "20 04 24 64 2C 65 2C 96";  $ path: Assembly, config 100, O->T 101, T->O 150
+Connection2 =
+    0x02010002,         $ trigger & transport: Class 1, cyclic, input only
+    0x44640305,         $ O->T 0/2-byte heartbeat, T->O P2P or Multicast
+    Param2,, ,          $ O->T RPI, size, format
+    Param2,,Assem150,   $ T->O RPI, size, format
+    ,,                  $ config 1 size, format
+    ,,                  $ config 2 size, format
+    "Input Only",       $ name
+    "",                 $ help
+    "20 04 24 64 2C 98 2C 96";  $ path: Assembly, config 100, O->T 152, T->O 150
+Connection3 =
+    0x01010002,         $ trigger & transport: Class 1, cyclic, listen only
+    0x44240305,         $ O->T 0/2-byte heartbeat, T->O Multicast
+    Param2,, ,          $ O->T RPI, size, format
+    Param2,,Assem150,   $ T->O RPI, size, format
+    ,,                  $ config 1 size, format
+    ,,                  $ config 2 size, format
+    "Listen Only",      $ name
+    "",                 $ help
+    "20 04 24 64 2C 99 2C 96";  $ path: Assembly, config 100, O->T 153, T->O 150
 
 [Port]
 Port1 =

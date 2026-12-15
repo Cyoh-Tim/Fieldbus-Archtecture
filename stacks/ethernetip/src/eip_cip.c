@@ -36,6 +36,30 @@ static size_t cip_ok_header(uint8_t *resp, size_t cap, uint8_t service)
     return 4;
 }
 
+uint32_t eip_multicast_addr(const eip_stack_t *s)
+{
+    uint32_t ip = s ? s->bind_ip_host : 0;
+    if (s && (ip == 0 || ip == 0xffffffffu)) {
+        ip = s->encap_local_ip;
+    }
+    if (ip == 0 || ip == 0xffffffffu) {
+        ip = 0x7f000001u;
+    }
+    uint32_t mask;
+    if ((ip & 0x80000000u) == 0u) {
+        mask = 0xff000000u;
+    } else if ((ip & 0xc0000000u) == 0x80000000u) {
+        mask = 0xffff0000u;
+    } else {
+        mask = 0xffffff00u;
+    }
+    uint32_t host_id = ip & ~mask;
+    if (host_id == 0u) {
+        host_id = 1u;
+    }
+    return 0xefc00100u + (((host_id - 1u) & 0x3ffu) << 5);
+}
+
 uint16_t eip_identity_status(const eip_stack_t *s)
 {
     uint16_t st;
@@ -47,7 +71,14 @@ uint16_t eip_identity_status(const eip_stack_t *s)
      * Configured (bit 2) is a separate "settings differ from out-of-box"
      * flag and is not used as a stand-in for ownership. ACD raises Minor
      * Recoverable Fault (bit 8). State value 2 is Standby, not that fault. */
-    st = eip_stack_class1_up(s) ? 0x0001u : 0x0000u;
+    int owned = 0;
+    for (int i = 0; i < EIP_CLASS1_CONN_MAX; i++) {
+        if (s->class1[i].in_use && s->class1[i].exclusive_owner) {
+            owned = 1;
+            break;
+        }
+    }
+    st = owned ? 0x0001u : 0x0000u;
     if (s->acd_conflict) {
         st = (uint16_t)(st | 0x0100u);
     }
@@ -494,6 +525,19 @@ static int handle_object(eip_stack_t *s, unsigned auth, uint8_t service,
             eip_wr_le32(resp + hdr + 16, 0);
             eip_wr_le16(resp + hdr + 20, 0);
             *resp_len = hdr + 22;
+            return 0;
+        }
+        if (attribute == 8 && resp_cap >= hdr + 1) { /* TTL Value, USINT */
+            resp[hdr] = 1;
+            *resp_len = hdr + 1;
+            return 0;
+        }
+        if (attribute == 9 && resp_cap >= hdr + 8) { /* Mcast Config */
+            resp[hdr + 0] = 0; /* Alloc Control: 0 = default algorithm */
+            resp[hdr + 1] = 0; /* Reserved */
+            eip_wr_le16(resp + hdr + 2, 1); /* Num Mcast */
+            eip_wr_le32(resp + hdr + 4, eip_multicast_addr(s));
+            *resp_len = hdr + 8;
             return 0;
         }
         if (attribute == 10 && resp_cap >= hdr + 1) { /* Select ACD, BOOL */
