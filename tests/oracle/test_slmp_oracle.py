@@ -702,8 +702,6 @@ def test_client_receives_abnormal_response_before_monitoring_timer():
     assert [rc for _, rc, _ in reads] == [-5, 0] and plc.accepts == 1, (reads, plc.accepts)
 
 
-@known_defect("A20261012-1", "클라이언트 응답 대기가 감시 타이머와 같아 모듈의 만료 이상 응답을 받지 못하고 "
-              "-ETIMEDOUT 으로 연결을 버린다 (다음 요청은 백오프 -EAGAIN)")
 def test_client_waits_past_monitoring_timer_for_abnormal_response():
     plc = MonitorTimerPlc(late_s=0.15)
     try:

@@ -51,6 +51,7 @@ struct slmp_stack {
     slmp_dev_slot_t maps[SLMP_DEV_MAP_MAX];
     int map_count;
     char last_error[128];
+    int resp_timeout_ms; /* client response wait >= monitor_ms + 1000 */
     int client_cache_warned; /* one LOG_WARN per stack for a map miss */
 };
 
@@ -286,16 +287,24 @@ slmp_stack_t *slmp_stack_create(const slmp_cfg_t *cfg)
     if (s->cfg.monitoring_timer == 0) {
         s->cfg.monitoring_timer = 0x0010; /* 4s */
     }
-    /* PLC monitoring timer is in 250 ms units. The socket wait must not be
-     * shorter, or the client gives up before the PLC's own timeout reply. */
+    /* PLC monitoring timer is in 250 ms units and starts when the module
+     * forwards the request, so an expiration abnormal reply arrives after
+     * timer * 250 ms + RTT. Keep cfg.timeout_ms intact for connect() and
+     * raise only the internal response wait to max(timeout_ms, monitor + 1000). */
+    s->resp_timeout_ms = s->cfg.timeout_ms;
     if (s->cfg.role == SLMP_ROLE_CLIENT) {
-        int monitor_ms = (int)s->cfg.monitoring_timer * 250;
-        if (monitor_ms > 0 && s->cfg.timeout_ms < monitor_ms) {
+        int64_t monitor_ms = (int64_t)s->cfg.monitoring_timer * 250;
+        int64_t min_resp_ms = monitor_ms + 1000;
+        if (min_resp_ms > INT_MAX) {
+            min_resp_ms = INT_MAX;
+        }
+        if (s->resp_timeout_ms < (int)min_resp_ms) {
             LOG_WARN("slmp",
-                     "timeout_ms %d is shorter than monitoring timer %d ms; "
-                     "using %d ms",
-                     s->cfg.timeout_ms, monitor_ms, monitor_ms);
-            s->cfg.timeout_ms = monitor_ms;
+                     "response timeout raised from %d ms to %d ms "
+                     "(monitoring timer %lld ms + 1000 ms; connect stays %d ms)",
+                     s->cfg.timeout_ms, (int)min_resp_ms,
+                     (long long)monitor_ms, s->cfg.timeout_ms);
+            s->resp_timeout_ms = (int)min_resp_ms;
         }
     }
     /* Pre-seed common maps for server/sim convenience */
@@ -877,7 +886,7 @@ static int client_transact(slmp_stack_t *s, const uint8_t *req, size_t req_len,
         return rc;
     }
     uint8_t hdr[9];
-    rc = recv_exact(s->sockfd, hdr, sizeof(hdr), s->cfg.timeout_ms);
+    rc = recv_exact(s->sockfd, hdr, sizeof(hdr), s->resp_timeout_ms);
     if (rc != 0) {
         client_drop(s, rc);
         return rc;
@@ -896,7 +905,7 @@ static int client_transact(slmp_stack_t *s, const uint8_t *req, size_t req_len,
     }
     memcpy(resp, hdr, 9);
     if (data_len > 0) {
-        rc = recv_exact(s->sockfd, resp + 9, data_len, s->cfg.timeout_ms);
+        rc = recv_exact(s->sockfd, resp + 9, data_len, s->resp_timeout_ms);
         if (rc != 0) {
             client_drop(s, rc);
             return rc;
