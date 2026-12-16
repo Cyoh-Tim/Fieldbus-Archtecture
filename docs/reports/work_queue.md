@@ -184,7 +184,8 @@
 | 156 | A20261213-4 | Modbus 클라이언트 `unit_id` 0 을 1 로, 256 이상을 잘라 보냄 (0 은 그대로, 0..255 밖은 fb_open 실패) (중간) | `stacks/modbus/`, `tests/` | A20261213-4 ×2 | 같은 보고서. 어댑터 범위 거부는 `[Claude 확인 요청]` 으로 |
 | 157 | A20261213-5 | Modbus 클라이언트가 FC 1바이트뿐인 쓰기 응답 (FC05/06/15/16) 을 성공으로 받음 (낮음) | `stacks/modbus/`, `tests/` | A20261213-5 ×4 | 같은 보고서. #244 (A20261004-2) 의 쓰기 쪽 짝 |
 | 158 | A20261213-6 | SLMP 비트필드 포인트 (`bit_count ≤ 8`) 의 `data_type` 이 2바이트 이상이면 바이트 위치가 어긋남 (u16 읽기 `03 00`, 쓰기 시 필드에 0) (중간) | `adapters/slmp/`, `tests/` | 없음 | 출처 #293 "발견한 다른 문제" (검증 담당 재현). 보고서 [audits/20261213-modbus.md](audits/20261213-modbus.md). Modbus T9-2 와 같은 유형 |
-| 159 | A20261214-1 | SLMP 입문서가 #296 이전 비트 단위 상한을 적음 (11.3 "3840점 넘으면 C051", 11.4 "프레임 최대 2048B", 부록 D-1 "1920바이트") | `docs/` | 없음 | 출처 #296 "발견한 다른 문제" 2. 보고서 [audits/20261214-proposals.md](audits/20261214-proposals.md). 문서만. 추가 (2026-12-15, #299 제안): `slmp.md` 309·953-959·1447·1468 의 사이클 구동 서술도 함께 ([audits/20261215-proposals.md](audits/20261215-proposals.md)) |
+| 159 | A20261214-1 | SLMP 입문서가 #296 이전 비트 단위 상한을 적음 (11.3 "3840점 넘으면 C051", 11.4 "프레임 최대 2048B", 부록 D-1 "1920바이트") | `docs/` | 없음 | 출처 #296 "발견한 다른 문제" 2. 보고서 [audits/20261214-proposals.md](audits/20261214-proposals.md). 문서만. 추가 (2026-12-15, #299 제안): `slmp.md` 309·953-959·1447·1468 의 사이클 구동 서술도 함께 ([audits/20261215-proposals.md](audits/20261215-proposals.md)). 추가 (2026-12-16, #303 제안): `slmp.md` 1517·1854 의 `timeout_ms` 설명 ([audits/20261216-proposals.md](audits/20261216-proposals.md)) |
+| 160 | A20261216-1 | SLMP 클라이언트 응답 대기가 recv 조각마다 `resp_timeout_ms` 로 다시 걸림 (조각으로 흘리는 상대에 5 s 대기가 6~9 s 이상, 헤더·본문 따로) (낮음) | `stacks/slmp/`, `tests/` | A20261216-1 | 출처 #303 "발견한 다른 문제" 1 (검증 담당 재현). 보고서 [audits/20261216-proposals.md](audits/20261216-proposals.md). 근거 pymodbus `sync_get_response` 전체 deadline. Modbus 큐 155 와 같은 유형 |
 
 ## v0.2.0 릴리스 게이트
 
