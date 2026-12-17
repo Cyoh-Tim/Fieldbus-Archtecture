@@ -711,6 +711,79 @@ def test_client_waits_past_monitoring_timer_for_abnormal_response():
     assert [rc for _, rc, _ in reads] == [-5, 0] and plc.accepts == 1, (reads, plc.accepts, plc.timers)
 
 
+# ---------------------------------------------------------------- 클라이언트 응답 전체 대기 (A20261216-1)
+# 응답 대기(기본 감시 타이머 0x0010 → 4 s + 1 s = 5 s, A20261012-1)는 요청 하나의 응답 전체에 거는 시간이다.
+# 응답을 조각으로 흘리는 상대에게 조각마다 대기를 새로 걸면 전체 대기가 몇 배로 늘어난다.
+# 근거: 입문서 6.4·6.5 "소켓 타임아웃 > 감시 타이머 (0.5~1 초 길게)" 는 요청 하나의 응답 시간에 대한 것이고, 오라클 구현체
+# pymodbus `sync_get_response` 도 요청 하나에 전체 deadline 을 둔다 (같은 유형의 Modbus A20261213-3).
+# 가짜 PLC 는 정상 응답(D 1점 = 13 B)을 split 경계에서 잘라 gap_s 간격으로 보낸다.
+class DripPlc:
+    def __init__(self, gap_s, splits):
+        self.gap_s, self.splits = gap_s, splits
+        self.port = free_port()
+        self._srv = socket.socket()
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", self.port))
+        self._srv.listen(4)
+        threading.Thread(target=self._accept_loop, daemon=True).start()
+
+    def _accept_loop(self):
+        while True:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        with conn:
+            hdr = MonitorTimerPlc._recv_exact(conn, 9)
+            if hdr is None:
+                return
+            body = MonitorTimerPlc._recv_exact(conn, struct.unpack_from("<H", hdr, 7)[0])
+            if body is None:
+                return
+            (points,) = struct.unpack_from("<H", body, 10)
+            data = b"\x34\x12" * points
+            rsp = b"\xD0\x00" + hdr[2:7] + struct.pack("<HH", 2 + len(data), 0) + data
+            prev = 0
+            for end in self.splits + [len(rsp)]:
+                time.sleep(self.gap_s)
+                try:
+                    conn.sendall(rsp[prev:end])
+                except OSError:
+                    return
+                prev = end
+            time.sleep(0.5)
+
+    def close(self):
+        self._srv.close()
+
+
+# 대조군 (지금도 통과): 조각 사이가 짧아 전체가 대기 안에 오면 정상 값으로 받는다.
+def test_client_reads_response_split_within_wait():
+    plc = DripPlc(gap_s=0.3, splits=[5, 10])
+    try:
+        reads = run_client(plc.port, 1, interval_ms=10)
+    finally:
+        plc.close()
+    assert reads == [(1, 0, 0x1234)], reads
+
+
+# 5 B 조각 3 s 간격 (헤더 도중 멈춤), 헤더 9 B 를 3 s 에 다 주고 본문을 6 s 에 (헤더·본문 따로 대기를 거는 수정도 잡는다).
+# 두 경우 모두 응답 완료가 전송 뒤 6 s 이상이라 5 s 전체 대기 안에 끝나지 않는다 → -ETIMEDOUT (-110) 이어야 한다.
+@known_defect("A20261216-1", "recv_exact 가 조각마다 resp_timeout_ms 를 새로 걸어, 응답을 흘리는 상대에게 전체 대기 5 s 를 "
+              "넘겨도 (6~9 s) 성공으로 받는다")
+@pytest.mark.parametrize("splits", [[5, 10], [9]], ids=["chunk5", "header_then_body"])
+def test_client_response_wait_is_per_transaction(splits):
+    plc = DripPlc(gap_s=3.0, splits=splits)
+    try:
+        reads = run_client(plc.port, 1, interval_ms=10)
+    finally:
+        plc.close()
+    assert [rc for _, rc, _ in reads] == [-110], reads
+
+
 # ---------------------------------------------------------------- 예제 config: 포인트 주소 겹침
 # 한 워드 디바이스(D 등)에서 두 포인트의 워드 범위가 겹치면 한쪽 쓰기가 다른 쪽 값을 덮는다.
 # 워드 수: 문자열은 MELSEC 관례 워드당 2문자, 32비트 2워드, 64비트 4워드, 그 밖 1워드 (quantity 가 있으면 그 값).
