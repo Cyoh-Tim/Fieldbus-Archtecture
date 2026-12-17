@@ -805,13 +805,13 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
         c->t2o_dst_fixed = 1;
     }
 
-    /* Success reply */
-    size_t need = large ? 30 : 26;
-    if (resp_cap < need) {
+    /* Success reply is 30 bytes for both standard and Large Forward Open. */
+    size_t need = 30u;
+    if (!resp || resp_cap < need) {
         s->rr_reply_t2o_sockaddr = 0;
-        c->in_use = 0;
-        c->exclusive_owner = 0;
-        c->t2o_producer = 0;
+        s->rr_reply_t2o_ip = 0;
+        s->rr_reply_t2o_port = 0;
+        memset(c, 0, sizeof(*c));
         *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_NO_BUFFER,
                            conn_serial, orig_vendor, orig_serial, 0);
         return 0;
