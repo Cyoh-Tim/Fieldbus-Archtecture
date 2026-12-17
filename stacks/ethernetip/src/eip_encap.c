@@ -36,19 +36,14 @@ static void wr_encap_sockaddr(uint8_t *p, uint16_t port, uint32_t ip_host)
     memset(p + 8, 0, 8);
 }
 
-/* Same layout as wr_encap_sockaddr. Port 0 or address 0 is not a destination. */
-static int rd_sockaddr_to(const uint8_t *p, size_t n, uint32_t *ip_host,
-                          uint16_t *port)
+/* Same layout as wr_encap_sockaddr. P2P T->O uses only sin_port (0 means
+ * default 2222); sin_addr is ignored and the TCP peer address is used. */
+static int rd_sockaddr_to(const uint8_t *p, size_t n, uint16_t *port)
 {
     if (n < 16 || p[0] != 0x00 || p[1] != 0x02) {
         return -1;
     }
     *port = (uint16_t)(((uint16_t)p[2] << 8) | p[3]);
-    *ip_host = ((uint32_t)p[4] << 24) | ((uint32_t)p[5] << 16) |
-               ((uint32_t)p[6] << 8) | (uint32_t)p[7];
-    if (*port == 0 || *ip_host == 0) {
-        return -1;
-    }
     return 0;
 }
 
@@ -56,7 +51,6 @@ static void rr_io_reset(eip_stack_t *s)
 {
     s->rr_originator_ip = 0;
     s->rr_t2o_sockaddr = 0;
-    s->rr_t2o_ip = 0;
     s->rr_t2o_port = 0;
     s->rr_reply_t2o_sockaddr = 0;
     s->rr_reply_t2o_ip = 0;
@@ -292,11 +286,9 @@ static int handle_sendrr(eip_stack_t *s, uint32_t session, uint32_t owner_id,
             mac = body + off;
             mac_len = length;
         } else if (type == EIP_ITEM_SOCKADDR_TO && !s->rr_t2o_sockaddr) {
-            uint32_t ip = 0;
             uint16_t port = 0;
-            if (rd_sockaddr_to(body + off, length, &ip, &port) == 0) {
+            if (rd_sockaddr_to(body + off, length, &port) == 0) {
                 s->rr_t2o_sockaddr = 1;
-                s->rr_t2o_ip = ip;
                 s->rr_t2o_port = port;
             } else {
                 LOG_WARN("ethernetip",

@@ -777,8 +777,6 @@ def test_t2o_not_redirected_by_other_ip(sess, eip_dut):
 
 # P2P T→O 의 0x8001 Sockaddr 는 포트만 정한다. 주소는 Forward Open 을 보낸 Originator (TCP 피어).
 # 독립 구현 OpENer cipioconnection.c OpenProducingPointToPointConnection: sin_port 만 쓰고 주소는 GetPeerAddress().
-@known_defect("A20261017-2", "0x8001 의 sin_addr 이 0.0.0.0 이면 항목을 버려 요청 포트를 무시하고 Originator:2222 로 보낸다. "
-              "P2P 는 Originator 주소 + 항목의 포트")
 def test_t2o_sockaddr_zero_addr_uses_port(sess):
     u = io_socket()
     try:
@@ -788,8 +786,6 @@ def test_t2o_sockaddr_zero_addr_uses_port(sess):
         u.close()
 
 
-@known_defect("A20261017-2", "0x8001 의 sin_addr(다른 호스트 127.0.0.2)로 T→O 를 보낸다. P2P 는 sin_addr 을 보지 않고 "
-              "Originator(127.0.0.1) 의 그 포트로 보낸다")
 def test_t2o_sockaddr_other_addr_ignored(sess):
     legit = io_socket("127.0.0.1")
     other = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
