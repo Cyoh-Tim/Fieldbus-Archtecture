@@ -108,9 +108,8 @@ struct eip_stack {
     uint32_t next_conn_id;
     /* SendRRData context for the CIP request currently being routed. */
     uint32_t rr_originator_ip; /* host order; 0 for mock / unknown */
-    int rr_t2o_sockaddr;       /* 1 when CPF 0x8001 was present and valid */
-    uint32_t rr_t2o_ip;
-    uint16_t rr_t2o_port;
+    int rr_t2o_sockaddr;       /* 1 when valid AF_INET CPF 0x8001 was present */
+    uint16_t rr_t2o_port;      /* host order sin_port from 0x8001 (0 = default 2222) */
     int rr_reply_t2o_sockaddr; /* 1 to append 0x8001 item to SendRRData reply */
     uint32_t rr_reply_t2o_ip;
     uint16_t rr_reply_t2o_port;

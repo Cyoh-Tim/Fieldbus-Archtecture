@@ -795,13 +795,13 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
         s->rr_reply_t2o_sockaddr = 1;
         s->rr_reply_t2o_ip = mcast_ip;
         s->rr_reply_t2o_port = EIP_UDP_IO_PORT_DEFAULT;
-    } else if (s->rr_t2o_sockaddr) {
-        c->peer_ip = s->rr_t2o_ip;
-        c->peer_udp_port = s->rr_t2o_port;
-        c->t2o_dst_fixed = 1;
     } else if (s->rr_originator_ip != 0) {
+        /* P2P T->O always targets the TCP peer (Originator); CPF 0x8001
+         * supplies only sin_port (0 or absent -> UDP 2222). */
         c->peer_ip = s->rr_originator_ip;
-        c->peer_udp_port = EIP_UDP_IO_PORT_DEFAULT;
+        c->peer_udp_port = (s->rr_t2o_sockaddr && s->rr_t2o_port != 0)
+                               ? s->rr_t2o_port
+                               : EIP_UDP_IO_PORT_DEFAULT;
         c->t2o_dst_fixed = 1;
     }
 
