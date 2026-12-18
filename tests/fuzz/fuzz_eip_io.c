@@ -134,19 +134,19 @@ static int forward_open(int large, uint16_t serial)
     eip_wr_le32(fo + off, 8000);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, FUZZ_IO_OUT);
+        eip_wr_le32(fo + off, FUZZ_IO_OUT + 2u);
         off += 4;
     } else {
-        eip_wr_le16(fo + off, FUZZ_IO_OUT);
+        eip_wr_le16(fo + off, (uint16_t)(FUZZ_IO_OUT + 2u));
         off += 2;
     }
     eip_wr_le32(fo + off, 8000);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, FUZZ_IO_IN);
+        eip_wr_le32(fo + off, FUZZ_IO_IN + 2u);
         off += 4;
     } else {
-        eip_wr_le16(fo + off, FUZZ_IO_IN);
+        eip_wr_le16(fo + off, (uint16_t)(FUZZ_IO_IN + 2u));
         off += 2;
     }
     fo[off++] = 0x01; /* Class 1 */
@@ -418,11 +418,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             fo_tm0[off++] = 0;
             eip_wr_le32(fo_tm0 + off, 1); /* 1 µs RPI → 4 µs watchdog */
             off += 4;
-            eip_wr_le16(fo_tm0 + off, FUZZ_IO_OUT);
+            eip_wr_le16(fo_tm0 + off, (uint16_t)(FUZZ_IO_OUT + 2u));
             off += 2;
             eip_wr_le32(fo_tm0 + off, 1);
             off += 4;
-            eip_wr_le16(fo_tm0 + off, FUZZ_IO_IN);
+            eip_wr_le16(fo_tm0 + off, (uint16_t)(FUZZ_IO_IN + 2u));
             off += 2;
             fo_tm0[off++] = 0x01;
             fo_tm0[off++] = 4;

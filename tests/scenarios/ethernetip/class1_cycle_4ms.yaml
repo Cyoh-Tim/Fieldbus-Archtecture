@@ -16,8 +16,8 @@ steps:
     serial: 0xC004
     orig_serial: 0xC4
     rpi_us: 4000
-    o2t_size: 8
-    t2o_size: 8
+    o2t_size: 10
+    t2o_size: 10
     expect:
       cip_status: 0
       class1: up

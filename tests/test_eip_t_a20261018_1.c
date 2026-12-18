@@ -364,35 +364,20 @@ static void test_run_idle_lengths(void)
     eip_stack_destroy(s);
 }
 
-static void test_legacy_o2t_size_compat(void)
+static void test_bare_o2t_size_rejected(void)
 {
     eip_stack_t *s = make_stack();
-    expect(s != NULL, "legacy stack");
+    expect(s != NULL, "legacy reject stack");
     if (!s) {
         return;
     }
     uint32_t sess = test_register(s);
-    expect(sess != 0, "legacy session");
-    /* Pre-A20261018-2 CTT/test_eip_stack FO negotiates o2t_size=output_size
-     * while sending 2 + output_size on the wire. */
+    expect(sess != 0, "legacy reject session");
+    /* A20261018-2 requires the 2-byte CIP sequence count in Class 1 sizes;
+     * bare o2t_size=output_size (4) is rejected with Class 1 remaining down. */
     uint32_t o2t = open_o2t(s, sess, 0x4301, 4);
-    expect(o2t != 0, "legacy FO o2t_size=4");
-    if (o2t == 0) {
-        eip_stack_destroy(s);
-        return;
-    }
-
-    uint8_t io[96];
-    const uint8_t good[4] = {0x31, 0x32, 0x33, 0x34};
-    const uint8_t short2[2] = {0x99, 0x88};
-
-    size_t n = build_modeless_o2t(io, o2t, 1, 1, good, sizeof(good));
-    expect(eip_stack_handle_io(s, io, n) == 0, "legacy 2+4 O->T");
-    expect_output(s, good, "legacy 2+4 O->T updates output");
-
-    n = build_modeless_o2t(io, o2t, 2, 2, short2, sizeof(short2));
-    expect(eip_stack_handle_io(s, io, n) == 0, "legacy short O->T handled");
-    expect_output(s, good, "legacy short O->T leaves output unchanged");
+    expect(o2t == 0, "bare FO o2t_size=4 rejected");
+    expect(eip_stack_class1_up(s) == 0, "bare FO leaves class1 down");
 
     eip_stack_destroy(s);
 }
@@ -401,7 +386,7 @@ int main(void)
 {
     test_modeless_lengths();
     test_run_idle_lengths();
-    test_legacy_o2t_size_compat();
+    test_bare_o2t_size_rejected();
     if (g_fail) {
         fprintf(stderr, "test_eip_t_a20261018_1: FAILED\n");
         return 1;

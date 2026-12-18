@@ -23,8 +23,8 @@ steps:
     serial: 0x55
     orig_serial: 1
     rpi_us: 8000
-    o2t_size: 8
-    t2o_size: 8
+    o2t_size: 10
+    t2o_size: 10
     expect:
       privilege: true
       class1: down
@@ -33,8 +33,8 @@ steps:
     serial: 0x55
     orig_serial: 1
     rpi_us: 8000
-    o2t_size: 8
-    t2o_size: 8
+    o2t_size: 10
+    t2o_size: 10
     expect:
       cip_status: 0
       class1: up

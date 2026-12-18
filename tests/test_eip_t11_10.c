@@ -346,7 +346,7 @@ static void test_identity_owned_and_acd_state(void)
     if (!s) {
         return;
     }
-    expect(forward_open(s, 4, 8) == 0, "exclusive owner forward open");
+    expect(forward_open(s, 6, 10) == 0, "exclusive owner forward open");
     expect(eip_stack_class1_up(s) == 1, "class1 up");
     n = sizeof(data);
     expect(get_attr(s, CIP_CLASS_IDENTITY, 1, 5, data, &n, &st) == 0 &&
@@ -682,11 +682,11 @@ static void test_t2o_dscp_scheduled(void)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 20000);
     off += 4;
-    eip_wr_le16(fo + off, (uint16_t)((2u << 13) | 4u));
+    eip_wr_le16(fo + off, (uint16_t)((2u << 13) | 6u));
     off += 2;
     eip_wr_le32(fo + off, 20000);
     off += 4;
-    eip_wr_le16(fo + off, (uint16_t)((2u << 13) | 8u));
+    eip_wr_le16(fo + off, (uint16_t)((2u << 13) | 10u));
     off += 2;
     fo[off++] = 0x01;
     fo[off++] = 4;

@@ -19,8 +19,8 @@ steps:
     serial: 0xD001
     orig_serial: 0xD1
     rpi_us: 8000
-    o2t_size: 8
-    t2o_size: 8
+    o2t_size: 10
+    t2o_size: 10
     timeout_mult: 4
     expect:
       cip_status: 0
@@ -36,8 +36,8 @@ steps:
     serial: 0xD002
     orig_serial: 0xD2
     rpi_us: 8000
-    o2t_size: 8
-    t2o_size: 8
+    o2t_size: 10
+    t2o_size: 10
     timeout_mult: 4
     expect:
       cip_status: 1

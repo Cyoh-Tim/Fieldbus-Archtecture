@@ -82,10 +82,7 @@ int eip_io_handle_udp(eip_stack_t *s, const uint8_t *frame, size_t len,
      * the exact output assembly byte count (OpENer
      * NotifyAssemblyConnectedDataReceived). Drop mismatched lengths
      * before advancing sequence, watchdog, or T->O destination.
-     * For standard connections (o2t_size == output_size + 2 or + 6),
-     * expected_len equals c->o2t_size; legacy o2t_size == output_size
-     * connections (before A20261018-2) still carry 2 + output_size on
-     * the wire.
+     * Forward Open guarantees c->o2t_size equals this wire length.
      */
     size_t expected_len;
     if (c->conn_kind != EIP_CONN_EO) {
