@@ -27,6 +27,16 @@
 권장: 1 (최소 RPI 가 실제 생산 주기와 어긋나는 문제를 코드로 막는다. 같은 필요가 PN 에도 있다).
 #305 는 `needs-human` 라벨로 큐 6개 계산에서 뺐다.
 
+**담당자 결정 (2026-12-18, 루틴 대화에서):** 1 — 인터페이스를 확장한다. 큐 82 의 범위를 다음으로 바꾼다.
+- `include/protocol_adapter.h`: 선택 콜백 `void (*set_cycle_ms)(protocol_adapter_t *self, int cycle_ms);` (NULL 허용).
+- `core/fb_api.c`: 세션을 만들 때 `init` 전에, 콜백이 있으면 유효 `cycle_ms` (런타임 루프와 같은 규칙: 1 미만이면 8) 로 부른다.
+  코어에 프로토콜 분기를 넣지 않는다. 콜백이 없는 어댑터 (Modbus·SLMP·PN·CC-Link) 는 동작이 같아야 한다.
+- `adapters/ethernetip/`: 콜백을 구현하고 `cfg.rpi_us = max(cycle_ms×1000, protocol_params.rpi_us)`, `rpi_us` 가 작으면 `LOG_WARN`.
+- 완료 조건: 기존 (`test_adapter_min_rpi_follows_cycle_ms` 통과·표시 삭제, 대조군 그대로) + 콜백을 부르는 순서·값을 보는 코어 단위 테스트.
+- 병합: `include/`·`core/` 변경이라 SKILL 9단계 정책 병합 대상이 아니다. 검증 담당이 검증 코멘트를 달고 담당자가 병합한다.
+- 같은 콜백을 PN 어댑터의 `cycle_us` 기본값에 쓰는 일은 이 이슈 범위 밖 (필요하면 별도 행).
+#305 의 `needs-human` 라벨은 결정과 함께 뗐다.
+
 ## 큐 151 보강 — `docs/protocols/ethernetip.md` 의 Sockaddr 0x8001 서술 (#308 뒤 낡음)
 
 `a860a72` 기준 (#308 "발견한 다른 문제" 1 을 읽어서 확인):
