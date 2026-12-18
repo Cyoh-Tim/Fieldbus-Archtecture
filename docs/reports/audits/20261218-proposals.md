@@ -33,7 +33,9 @@
   코어에 프로토콜 분기를 넣지 않는다. 콜백이 없는 어댑터 (Modbus·SLMP·PN·CC-Link) 는 동작이 같아야 한다.
 - `adapters/ethernetip/`: 콜백을 구현하고 `cfg.rpi_us = max(cycle_ms×1000, protocol_params.rpi_us)`, `rpi_us` 가 작으면 `LOG_WARN`.
 - 완료 조건: 기존 (`test_adapter_min_rpi_follows_cycle_ms` 통과·표시 삭제, 대조군 그대로) + 콜백을 부르는 순서·값을 보는 코어 단위 테스트.
-- 병합: `include/`·`core/` 변경이라 SKILL 9단계 정책 병합 대상이 아니다. 검증 담당이 검증 코멘트를 달고 담당자가 병합한다.
+- 병합: `include/`·`core/` 변경이라 원래 SKILL 9단계 정책 병합 대상이 아니지만, 담당자가 이 PR 에 한해 검증 담당 병합을 허용했다
+  (2026-12-18, 루틴 대화: "병합도 굳이 내가 할 필요는 없어 보여"). 9단계의 나머지 조건 (PASS, `Closes #305`, 로컬 CI, 범위) 은 그대로 본다.
+  다른 인터페이스·코어 변경 PR 에는 적용하지 않는다.
 - 같은 콜백을 PN 어댑터의 `cycle_us` 기본값에 쓰는 일은 이 이슈 범위 밖 (필요하면 별도 행).
 #305 의 `needs-human` 라벨은 결정과 함께 뗐다.
 
