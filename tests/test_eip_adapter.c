@@ -1,3 +1,4 @@
+#include "eip_endian.h"
 #include "eip_stack.h"
 #include "ethernetip_adapter.h"
 #include "fb_api.h"
@@ -620,6 +621,238 @@ static void test_repro_scale(void)
     fb_close(rt);
 }
 
+static uint32_t eip_test_register(eip_stack_t *s)
+{
+    uint8_t req[EIP_ENCAP_HDR_SIZE + 4];
+    memset(req, 0, sizeof(req));
+    eip_wr_le16(req + 0, EIP_CMD_REGISTERSESSION);
+    eip_wr_le16(req + 2, 4);
+    eip_wr_le16(req + 24, 1);
+    uint8_t resp[64];
+    size_t n = 0;
+    if (eip_stack_handle_encap(s, req, sizeof(req), resp, sizeof(resp), &n) !=
+            0 ||
+        n < 8) {
+        return 0;
+    }
+    return eip_rd_le32(resp + 4);
+}
+
+static size_t eip_test_forward_open(eip_stack_t *s, uint32_t sess,
+                                    uint16_t serial, uint32_t req_rpi_us,
+                                    uint8_t *cip_out, size_t cip_cap)
+{
+    uint8_t fo[96];
+    size_t off = 0;
+    fo[off++] = 0x0A;
+    fo[off++] = 0x05;
+    eip_wr_le32(fo + off, 0);
+    off += 4;
+    eip_wr_le32(fo + off, 0);
+    off += 4;
+    eip_wr_le16(fo + off, serial);
+    off += 2;
+    eip_wr_le16(fo + off, 0x1337);
+    off += 2;
+    eip_wr_le32(fo + off, 0xCAFEBABEu);
+    off += 4;
+    fo[off++] = 0;
+    fo[off++] = 0;
+    fo[off++] = 0;
+    fo[off++] = 0;
+    eip_wr_le32(fo + off, req_rpi_us);
+    off += 4;
+    eip_wr_le16(fo + off, 6); /* output 4 + 2B seq */
+    off += 2;
+    eip_wr_le32(fo + off, req_rpi_us);
+    off += 4;
+    eip_wr_le16(fo + off, 10); /* input 8 + 2B seq */
+    off += 2;
+    fo[off++] = 0x01;
+    fo[off++] = 4;
+    fo[off++] = 0x20;
+    fo[off++] = CIP_CLASS_ASSEMBLY;
+    fo[off++] = 0x24;
+    fo[off++] = 100;
+    fo[off++] = 0x2C;
+    fo[off++] = 101;
+    fo[off++] = 0x2C;
+    fo[off++] = 150;
+
+    uint8_t cip[128];
+    cip[0] = CIP_SVC_FORWARD_OPEN;
+    cip[1] = 2;
+    cip[2] = 0x20;
+    cip[3] = CIP_CLASS_CONN_MANAGER;
+    cip[4] = 0x24;
+    cip[5] = 1;
+    memcpy(cip + 6, fo, off);
+
+    uint8_t body[256];
+    size_t boff = 0;
+    eip_wr_le32(body + boff, 0);
+    boff += 4;
+    eip_wr_le16(body + boff, 0);
+    boff += 2;
+    eip_wr_le16(body + boff, 2);
+    boff += 2;
+    eip_wr_le16(body + boff, EIP_ITEM_NULL_ADDR);
+    boff += 2;
+    eip_wr_le16(body + boff, 0);
+    boff += 2;
+    eip_wr_le16(body + boff, EIP_ITEM_UNCONNECTED_DATA);
+    boff += 2;
+    eip_wr_le16(body + boff, (uint16_t)(6 + off));
+    boff += 2;
+    memcpy(body + boff, cip, 6 + off);
+    boff += 6 + off;
+
+    uint8_t req[EIP_ENCAP_HDR_SIZE + 256];
+    memset(req, 0, sizeof(req));
+    eip_wr_le16(req, EIP_CMD_SENDRRDATA);
+    eip_wr_le16(req + 2, (uint16_t)boff);
+    eip_wr_le32(req + 4, sess);
+    memcpy(req + EIP_ENCAP_HDR_SIZE, body, boff);
+
+    uint8_t resp[512];
+    size_t resp_len = 0;
+    if (eip_stack_handle_encap(s, req, EIP_ENCAP_HDR_SIZE + boff, resp,
+                               sizeof(resp), &resp_len) != 0 ||
+        resp_len < EIP_ENCAP_HDR_SIZE + 8) {
+        return 0;
+    }
+    const uint8_t *b = resp + EIP_ENCAP_HDR_SIZE;
+    size_t bl = resp_len - EIP_ENCAP_HDR_SIZE;
+    size_t roff = 6;
+    uint16_t items = eip_rd_le16(b + roff);
+    roff += 2;
+    for (uint16_t i = 0; i < items; i++) {
+        if (roff + 4 > bl) {
+            return 0;
+        }
+        uint16_t type = eip_rd_le16(b + roff);
+        uint16_t len = eip_rd_le16(b + roff + 2);
+        roff += 4;
+        if (roff + len > bl) {
+            return 0;
+        }
+        if (type == EIP_ITEM_UNCONNECTED_DATA && len <= cip_cap) {
+            memcpy(cip_out, b + roff, len);
+            return len;
+        }
+        roff += len;
+    }
+    return 0;
+}
+
+static void check_min_rpi_case(int cycle_ms, int has_rpi_us, int rpi_us,
+                               uint32_t req_rpi_us, uint32_t want_min_us,
+                               uint16_t serial, const char *label)
+{
+    char json[512];
+    if (has_rpi_us) {
+        snprintf(json, sizeof(json),
+                 "{\n"
+                 "  \"protocol\": \"ethernetip\",\n"
+                 "  \"device\": {\"name\": \"eip_min_rpi\", \"role\": \"server\"},\n"
+                 "  \"cycle_ms\": %d,\n"
+                 "  \"protocol_params\": {\n"
+                 "    \"role\": \"server\", \"mock\": true, \"security_class\": 0,\n"
+                 "    \"input_assembly\": 150, \"output_assembly\": 101,\n"
+                 "    \"input_size\": 8, \"output_size\": 4, \"rpi_us\": %d\n"
+                 "  },\n"
+                 "  \"points\": []\n"
+                 "}\n",
+                 cycle_ms, rpi_us);
+    } else {
+        snprintf(json, sizeof(json),
+                 "{\n"
+                 "  \"protocol\": \"ethernetip\",\n"
+                 "  \"device\": {\"name\": \"eip_min_rpi\", \"role\": \"server\"},\n"
+                 "  \"cycle_ms\": %d,\n"
+                 "  \"protocol_params\": {\n"
+                 "    \"role\": \"server\", \"mock\": true, \"security_class\": 0,\n"
+                 "    \"input_assembly\": 150, \"output_assembly\": 101,\n"
+                 "    \"input_size\": 8, \"output_size\": 4\n"
+                 "  },\n"
+                 "  \"points\": []\n"
+                 "}\n",
+                 cycle_ms);
+    }
+    fb_runtime_t *rt = NULL;
+    int rc = open_cfg(json, &rt);
+    if (rc != FB_OK || !rt) {
+        fprintf(stderr, "FAIL: %s fb_open rc=%d (%s)\n", label, rc,
+                fb_strerror(rc));
+        g_fail = 1;
+        return;
+    }
+    eip_stack_t *s = stack_of(rt);
+    expect(s != NULL, "min_rpi stack");
+    if (s) {
+        const eip_cfg_t *cfg = eip_stack_cfg(s);
+        if (!cfg || cfg->rpi_us != want_min_us) {
+            fprintf(stderr, "FAIL: %s cfg.rpi_us=%u want=%u\n", label,
+                    cfg ? cfg->rpi_us : 0u, want_min_us);
+            g_fail = 1;
+        }
+        uint32_t sess = eip_test_register(s);
+        expect(sess != 0, "min_rpi register session");
+        if (sess != 0) {
+            uint8_t cip[64];
+            size_t cn = eip_test_forward_open(s, sess, serial, req_rpi_us, cip,
+                                              sizeof(cip));
+            if (cn < 16 || cip[0] != 0xD4 || cip[2] != 0x01 ||
+                eip_rd_le16(cip + 4) != 0x0112 || cip[6] != 2 || cip[7] != 2 ||
+                eip_rd_le32(cip + 8) != want_min_us ||
+                eip_rd_le32(cip + 12) != want_min_us) {
+                fprintf(stderr,
+                        "FAIL: %s FO req=%u want reject 0x01/0x0112 min=%u "
+                        "(len=%zu svc=0x%02x status=0x%02x ext=0x%04x "
+                        "o2t=%u t2o=%u)\n",
+                        label, req_rpi_us, want_min_us, cn,
+                        cn > 0 ? cip[0] : 0, cn > 2 ? cip[2] : 0,
+                        cn >= 6 ? eip_rd_le16(cip + 4) : 0,
+                        cn >= 12 ? eip_rd_le32(cip + 8) : 0,
+                        cn >= 16 ? eip_rd_le32(cip + 12) : 0);
+                g_fail = 1;
+            }
+        }
+    }
+    fb_close(rt);
+}
+
+static void test_min_rpi_follows_cycle_ms(void)
+{
+    /* A20261017-1: cycle_ms=16 with rpi_us omitted must enforce 16000 us. */
+    check_min_rpi_case(16, 0, 0, 8000, 16000, 1, "cycle_ms=16 no rpi_us");
+    /* rpi_us smaller than cycle_ms*1000 must clamp up with LOG_WARN. */
+    check_min_rpi_case(16, 1, 8000, 8000, 16000, 2, "cycle_ms=16 rpi_us=8000");
+    /* rpi_us larger than cycle_ms*1000 is preserved. */
+    check_min_rpi_case(16, 1, 24000, 16000, 24000, 3, "cycle_ms=16 rpi_us=24000");
+    /* Negative rpi_us must not wrap to a huge uint32_t. */
+    check_min_rpi_case(16, 1, -100, 8000, 16000, 4, "cycle_ms=16 rpi_us=-100");
+    /* cycle_ms=0 normalizes to 8 ms (8000 us). */
+    check_min_rpi_case(0, 0, 0, 4000, 8000, 5, "cycle_ms=0 no rpi_us");
+    /* Control case: cycle_ms=8 with explicit rpi_us=16000. */
+    check_min_rpi_case(8, 1, 16000, 8000, 16000, 6, "cycle_ms=8 rpi_us=16000");
+
+    /* Direct adapter init without set_cycle_ms keeps default 8000 us. */
+    protocol_adapter_t *a = ethernetip_adapter_create();
+    expect(a != NULL, "direct adapter create");
+    if (a) {
+        const char *params =
+            "{\"role\":\"server\",\"mock\":true,\"security_class\":0,"
+            "\"input_size\":8,\"output_size\":4}";
+        expect(a->init(a, params, "[]") == 0, "direct adapter init");
+        eip_ctx_peek_t *ctx = a->ctx;
+        const eip_cfg_t *cfg = (ctx && ctx->stack) ? eip_stack_cfg(ctx->stack)
+                                                   : NULL;
+        expect(cfg && cfg->rpi_us == 8000u, "direct init default rpi_us=8000");
+        a->destroy(a);
+    }
+}
+
 int main(void)
 {
     test_repro_status_word();
@@ -628,6 +861,7 @@ int main(void)
     test_originator_paths();
     test_assembly_directions();
     test_repro_scale();
+    test_min_rpi_follows_cycle_ms();
     if (g_fail) {
         fprintf(stderr, "test_eip_adapter: FAILED\n");
         return 1;

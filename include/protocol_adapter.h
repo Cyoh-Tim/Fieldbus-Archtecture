@@ -28,6 +28,16 @@ struct protocol_adapter {
     const char *name; /* 예: "modbus_tcp", "slmp" */
     void *ctx;         /* 어댑터별 내부 상태 (구현체가 malloc) */
 
+    /*
+     * (선택) 세션의 유효 cycle_ms 전달. 코어는 세션을 만들 때 init() 전에
+     * 이 함수 포인터가 NULL 이 아니면 한 번 호출한다. 값은 사이클 루프와 같은
+     * 규칙(1 미만이면 8)으로 정규화한 양수다.
+     *
+     * 주기형 어댑터(EtherNet/IP·PROFINET)가 최소 주기 등을 cycle_ms 에 맞출 때
+     * 쓴다. NULL 인 어댑터(Modbus·SLMP·CC-Link 스텁 등)는 기존 동작 그대로다.
+     */
+    void (*set_cycle_ms)(protocol_adapter_t *self, int cycle_ms);
+
     /* protocol_params_json / points_json 은 config.json 의 해당 서브객체를
      * cJSON_PrintUnformatted 한 문자열이다. 코어는 내용을 해석하지 않고
      * 그대로 넘긴다. 성공 시 0, 실패 시 음수 errno 스타일 값을 반환. */

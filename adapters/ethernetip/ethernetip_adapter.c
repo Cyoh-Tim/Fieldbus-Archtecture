@@ -73,6 +73,7 @@ typedef struct {
     int point_cap;
     eip_role_t role;
     char last_error[128];
+    int cycle_ms; /* 0 = unset (default 8 ms); set via set_cycle_ms before init */
 } eip_ctx_t;
 
 static int ensure_point_cap(eip_ctx_t *ctx, int need)
@@ -530,14 +531,33 @@ static int parse_points(eip_ctx_t *ctx, const char *points_json)
     return 0;
 }
 
+static void eip_set_cycle_ms(protocol_adapter_t *self, int cycle_ms)
+{
+    if (!self || !self->ctx) {
+        return;
+    }
+    eip_ctx_t *ctx = self->ctx;
+    ctx->cycle_ms = cycle_ms < 1 ? 8 : cycle_ms;
+}
+
 static int eip_init(protocol_adapter_t *self, const char *protocol_params_json,
                     const char *points_json)
 {
-    eip_ctx_t *ctx = calloc(1, sizeof(*ctx));
+    eip_ctx_t *ctx = self->ctx;
     if (!ctx) {
-        return -ENOMEM;
+        ctx = calloc(1, sizeof(*ctx));
+        if (!ctx) {
+            return -ENOMEM;
+        }
     }
     ctx->role = EIP_ROLE_ADAPTER;
+
+    int eff_cycle_ms = ctx->cycle_ms >= 1 ? ctx->cycle_ms : 8;
+    uint64_t cycle_us = (uint64_t)eff_cycle_ms * 1000u;
+    uint32_t min_rpi_us =
+        cycle_us > UINT32_MAX ? UINT32_MAX : (uint32_t)cycle_us;
+    int rpi_param_set = 0;
+    int rpi_param_val = 0;
 
     eip_cfg_t cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -550,7 +570,7 @@ static int eip_init(protocol_adapter_t *self, const char *protocol_params_json,
     cfg.input_size = 256;  /* scalable default process image */
     cfg.output_size = 256;
     cfg.config_size = 1;
-    cfg.rpi_us = 8000;
+    cfg.rpi_us = min_rpi_us;
     cfg.vendor_id = 0xABCD;
     cfg.device_type = 0x0C;
     cfg.product_code = 1;
@@ -651,7 +671,9 @@ static int eip_init(protocol_adapter_t *self, const char *protocol_params_json,
         }
         cJSON *rpi = cJSON_GetObjectItemCaseSensitive(params, "rpi_us");
         if (cJSON_IsNumber(rpi)) {
-            cfg.rpi_us = (uint32_t)rpi->valueint;
+            rpi_param_set = 1;
+            rpi_param_val = rpi->valueint;
+            cfg.rpi_us = rpi->valueint > 0 ? (uint32_t)rpi->valueint : 0u;
         }
         cJSON *sc = cJSON_GetObjectItemCaseSensitive(params, "security_class");
         if (cJSON_IsNumber(sc)) {
@@ -703,6 +725,7 @@ static int eip_init(protocol_adapter_t *self, const char *protocol_params_json,
                           "psk_hex 는 64 hex chars (32 bytes) 여야 함");
                 cJSON_Delete(params);
                 free(ctx);
+                self->ctx = NULL;
                 return -EINVAL;
             }
             for (int i = 0; i < EIP_PSK_LEN; i++) {
@@ -711,6 +734,7 @@ static int eip_init(protocol_adapter_t *self, const char *protocol_params_json,
                     LOG_ERROR("ethernetip", "psk_hex 파싱 실패");
                     cJSON_Delete(params);
                     free(ctx);
+                    self->ctx = NULL;
                     return -EINVAL;
                 }
                 cfg.psk[i] = (uint8_t)b;
@@ -724,16 +748,28 @@ static int eip_init(protocol_adapter_t *self, const char *protocol_params_json,
         cJSON_Delete(params);
     }
 
+    if (cfg.rpi_us < min_rpi_us) {
+        if (rpi_param_set) {
+            LOG_WARN("ethernetip",
+                     "protocol_params.rpi_us=%d < 최소 RPI %u (cycle_ms=%d); "
+                     "%u 로 올림",
+                     rpi_param_val, min_rpi_us, eff_cycle_ms, min_rpi_us);
+        }
+        cfg.rpi_us = min_rpi_us;
+    }
+
     if (cfg.security_class >= EIP_SECURITY_CLASS_1 && !cfg.psk_set) {
         LOG_ERROR("ethernetip",
                   "security_class>=1 이면 protocol_params.psk_hex 가 필요함");
         free(ctx);
+        self->ctx = NULL;
         return -EINVAL;
     }
 
     if (cfg.role == EIP_ROLE_ORIGINATOR && !cfg.remote_ip[0]) {
         LOG_ERROR("ethernetip", "originator 모드에는 ip/remote_ip 필요");
         free(ctx);
+        self->ctx = NULL;
         return -EINVAL;
     }
 
@@ -764,7 +800,9 @@ static int eip_init(protocol_adapter_t *self, const char *protocol_params_json,
     ctx->stack = eip_stack_create(&cfg);
     if (!ctx->stack) {
         free(ctx->points);
+        ctx->points = NULL;
         free(ctx);
+        self->ctx = NULL;
         return -ENOMEM;
     }
     self->ctx = ctx;
@@ -1034,7 +1072,14 @@ protocol_adapter_t *ethernetip_adapter_create(void)
     if (!a) {
         return NULL;
     }
+    eip_ctx_t *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx) {
+        free(a);
+        return NULL;
+    }
     a->name = "ethernetip";
+    a->ctx = ctx;
+    a->set_cycle_ms = eip_set_cycle_ms;
     a->init = eip_init;
     a->connect = eip_connect;
     a->disconnect = eip_disconnect;
