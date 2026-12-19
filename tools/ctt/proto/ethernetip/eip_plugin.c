@@ -745,10 +745,10 @@ static int step_forward_open(ctt_run_t *run, eip_priv_t *priv,
     uint32_t rpi = (uint32_t)yaml_ulong(step, "rpi_us", 8000);
     uint16_t o2t_size =
         (uint16_t)yaml_ulong(step, "o2t_size",
-                             eip_stack_cfg(priv->stack)->output_size);
+                             eip_stack_cfg(priv->stack)->output_size + 2u);
     uint16_t t2o_size =
         (uint16_t)yaml_ulong(step, "t2o_size",
-                             eip_stack_cfg(priv->stack)->input_size);
+                             eip_stack_cfg(priv->stack)->input_size + 2u);
     uint8_t tmo = (uint8_t)yaml_ulong(step, "timeout_mult", 0);
     int large = yaml_bool(step, "large", 0);
 

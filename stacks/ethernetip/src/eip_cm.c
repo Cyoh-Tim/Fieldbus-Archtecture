@@ -154,15 +154,15 @@ static unsigned ncp_prio(uint32_t net_params, int large)
 }
 
 /* Class 1 size is assembly data plus a 2-byte sequence, and O->T may add
- * the 4-byte Run/Idle header (data+6). T->O stays modeless (data or data+2).
+ * the 4-byte Run/Idle header (data+6). T->O stays modeless (data+2).
  */
 static int o2t_size_ok(uint16_t net, uint16_t asm_sz, int *run_idle)
 {
     *run_idle = 0;
-    if (net == asm_sz || net == (uint16_t)(asm_sz + 2u)) {
+    if ((uint32_t)net == (uint32_t)asm_sz + 2u) {
         return 1;
     }
-    if (net == (uint16_t)(asm_sz + 6u)) {
+    if ((uint32_t)net == (uint32_t)asm_sz + 6u) {
         *run_idle = 1;
         return 1;
     }
@@ -171,7 +171,7 @@ static int o2t_size_ok(uint16_t net, uint16_t asm_sz, int *run_idle)
 
 static int t2o_size_ok(uint16_t net, uint16_t asm_sz)
 {
-    return net == asm_sz || net == (uint16_t)(asm_sz + 2u);
+    return (uint32_t)net == (uint32_t)asm_sz + 2u;
 }
 
 static int conn_id_used(const eip_stack_t *s, uint32_t id)
@@ -624,9 +624,9 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
         if (!o2t_size_ok(o2t_size, s->output_size, &o2t_run_idle) ||
             !t2o_size_ok(t2o_size, s->input_size)) {
             LOG_WARN("ethernetip",
-                     "Forward Open rejected: size o2t=%u (need %u, %u+2, or "
-                     "%u+6 run/idle) t2o=%u (need %u[+2])",
-                     o2t_size, s->output_size, s->output_size, s->output_size,
+                     "Forward Open rejected: size o2t=%u (need %u+2 or "
+                     "%u+6 run/idle) t2o=%u (need %u+2)",
+                     o2t_size, s->output_size, s->output_size,
                      t2o_size, s->input_size);
             *resp_len = cm_err(resp, resp_cap, service, CIP_EXT_CONN_SIZE,
                                conn_serial, orig_vendor, orig_serial, 0);

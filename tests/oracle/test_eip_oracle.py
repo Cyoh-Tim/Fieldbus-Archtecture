@@ -1245,8 +1245,6 @@ def test_o2t_wrong_length_not_applied(sess, eip_dut, data):
         u.close()
 
 
-@known_defect("A20261018-2", "Class 1 연결 크기가 Assembly 크기와 같아도(2바이트 순번 없음) 수락한다. 소비는 그래도 2바이트를 "
-              "순번으로 떼고, T→O 는 협상보다 2바이트 크게 보낸다. 사양·OpENer 는 0x01/0x0127(O→T)·0x0128(T→O)")
 @pytest.mark.parametrize("o2t_size,t2o_size,exts", [
     (OUT_SIZE, IN_SIZE + 2, (0x0109, 0x0127)),
     (OUT_SIZE + 2, IN_SIZE, (0x0109, 0x0128)),

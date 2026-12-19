@@ -758,8 +758,8 @@ def run_eip_class1(args: argparse.Namespace, sock: socket.socket, session: int) 
     orig_vendor = 1
     rpi_us = max(int(args.period_ms * 1000), 8000)
     cip = cip_forward_open(
-        args.eip_output_size,
-        args.eip_input_size,
+        args.eip_output_size + 2,
+        args.eip_input_size + 2,
         rpi_us,
         conn_serial,
         orig_vendor,

@@ -15,8 +15,8 @@ steps:
     serial: 0x0500
     orig_serial: 0x119
     rpi_us: 500
-    o2t_size: 8
-    t2o_size: 8
+    o2t_size: 10
+    t2o_size: 10
     expect:
       cip_status: 1
       ext_status: 0x0112

@@ -184,11 +184,11 @@ static void test_assembly_rw_and_forward_open(void)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 8000);
     off += 4; /* O->T RPI */
-    eip_wr_le16(fo + off, 8);
+    eip_wr_le16(fo + off, 10);
     off += 2; /* O->T params size */
     eip_wr_le32(fo + off, 8000);
     off += 4; /* T->O RPI */
-    eip_wr_le16(fo + off, 32);
+    eip_wr_le16(fo + off, 34);
     off += 2; /* T->O params size */
     fo[off++] = 0x01; /* transport class 1 */
     off = fo_append_asm_path(fo, off, 100, 101, 150);
@@ -339,11 +339,11 @@ static void test_security_integrity(void)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 8000);
     off += 4;
-    eip_wr_le16(fo + off, 8);
+    eip_wr_le16(fo + off, 10);
     off += 2;
     eip_wr_le32(fo + off, 8000);
     off += 4;
-    eip_wr_le16(fo + off, 8);
+    eip_wr_le16(fo + off, 10);
     off += 2;
     fo[off++] = 1;
     off = fo_append_asm_path(fo, off, 100, 101, 150);
@@ -715,11 +715,11 @@ static void test_class1_watchdog_and_rt_stats(void)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 1000); /* O->T RPI = cfg.rpi_us */
     off += 4;
-    eip_wr_le16(fo + off, 8);
+    eip_wr_le16(fo + off, 10);
     off += 2;
     eip_wr_le32(fo + off, 1000);
     off += 4;
-    eip_wr_le16(fo + off, 8);
+    eip_wr_le16(fo + off, 10);
     off += 2;
     fo[off++] = 1;
     off = fo_append_asm_path(fo, off, EIP_ASM_CONFIG_DEFAULT,
@@ -1009,7 +1009,7 @@ static void test_g2_watchdog_dup_path_size(void)
     size_t resp_len = 0;
 
     /* Long RPI so watchdog does not fire while we probe rejects. */
-    size_t fo_len = build_std_fo(fo, 0x77, 7, 8000, 8, 8, 4, 150);
+    size_t fo_len = build_std_fo(fo, 0x77, 7, 8000, 10, 10, 4, 150);
     size_t req_len = pack_fo_sendrr(req, sizeof(req), sess, fo, fo_len);
     expect(eip_stack_handle_encap(s, req, req_len, resp, sizeof(resp),
                                   &resp_len) == 0,
@@ -1026,7 +1026,7 @@ static void test_g2_watchdog_dup_path_size(void)
            "g2 dup FO connection failure");
     expect(eip_stack_class1_up(s) == 1, "g2 still one class1");
 
-    fo_len = build_std_fo(fo, 0x78, 8, 8000, 8, 8, 4, 99);
+    fo_len = build_std_fo(fo, 0x78, 8, 8000, 10, 10, 4, 99);
     req_len = pack_fo_sendrr(req, sizeof(req), sess, fo, fo_len);
     resp_len = 0;
     expect(eip_stack_handle_encap(s, req, req_len, resp, sizeof(resp),
@@ -1038,7 +1038,7 @@ static void test_g2_watchdog_dup_path_size(void)
            "g2 bad path extended 0x0117");
     expect(eip_stack_class1_up(s) == 1, "g2 class1 unchanged after bad path");
 
-    fo_len = build_std_fo(fo, 0x88, 9, 8000, 99, 8, 4, 150);
+    fo_len = build_std_fo(fo, 0x88, 9, 8000, 99, 10, 4, 150);
     req_len = pack_fo_sendrr(req, sizeof(req), sess, fo, fo_len);
     resp_len = 0;
     expect(eip_stack_handle_encap(s, req, req_len, resp, sizeof(resp),
@@ -1104,7 +1104,7 @@ static void test_g2_watchdog_dup_path_size(void)
            "g2 close");
     expect(eip_stack_class1_up(s) == 0, "g2 closed");
 
-    fo_len = build_std_fo(fo, 0x79, 10, 8000, 8, 8, 0, 150);
+    fo_len = build_std_fo(fo, 0x79, 10, 8000, 10, 10, 0, 150);
     req_len = pack_fo_sendrr(req, sizeof(req), sess, fo, fo_len);
     resp_len = 0;
     expect(eip_stack_handle_encap(s, req, req_len, resp, sizeof(resp),

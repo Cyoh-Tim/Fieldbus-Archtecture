@@ -15,8 +15,8 @@ steps:
     orig_serial: 7
     rpi_us: 1000
     timeout_mult: 0
-    o2t_size: 8
-    t2o_size: 8
+    o2t_size: 10
+    t2o_size: 10
     expect:
       cip_status: 0
       class1: up
