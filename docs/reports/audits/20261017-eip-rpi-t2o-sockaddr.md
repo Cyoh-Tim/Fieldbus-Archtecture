@@ -8,6 +8,9 @@
 
 ## A20261017-1. 어댑터의 장치 최소 RPI 가 `cycle_ms` 를 따르지 않는다
 
+> **정정 (2026-12-18):** 아래 "수정 범위" 의 "`cycle_ms` 는 어댑터가 config 에서 직접 읽는다" 는 틀린 전제다. 코어는 어댑터에 `protocol_params`·`points` 만 넘기므로
+> 어댑터 범위만으로는 고칠 수 없다. 담당자 결정 대기 — [20261218-proposals.md](20261218-proposals.md).
+
 **문제:** T5 (EIP, #131) 로 스택은 `eip_cfg_t.rpi_us` 보다 짧은 RPI 를 `0x01/0x0112` 로 거절하고, 수락한 RPI 는 그 배수로 올려
 API 에 넣는다. 그런데 어댑터는 `rpi_us` 를 `protocol_params.rpi_us` (없으면 8000) 에서만 정하고 `cycle_ms` 는 보지 않는다.
 `cycle_ms` 16 에 `rpi_us` 를 생략하면 8000 µs Forward Open 을 수락하고 API 8000 을 돌려주지만, 데몬은 16 ms 마다
