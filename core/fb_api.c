@@ -437,6 +437,10 @@ static int session_build(const char *path, fb_session_t *s, char *err,
         session_clear(s);
         return FB_ERR_NOMEM;
     }
+    if (s->adapter->set_cycle_ms) {
+        int cycle_ms = s->cfg.cycle_ms < 1 ? 8 : s->cfg.cycle_ms;
+        s->adapter->set_cycle_ms(s->adapter, cycle_ms);
+    }
     int rc = s->adapter->init(s->adapter, s->cfg.protocol_params_json,
                               s->cfg.points_json);
     if (rc != 0) {

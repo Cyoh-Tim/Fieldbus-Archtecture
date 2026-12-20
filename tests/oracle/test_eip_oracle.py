@@ -852,8 +852,6 @@ def test_adapter_min_rpi_from_rpi_us_param(tmp_path):
     assert min_rpi_reject(fbapi_fo(tmp_path, cycle_ms=8, rpi_us=16000, req_us=8000)) == (16000, 16000)
 
 
-@known_defect("A20261017-1", "어댑터가 최소 RPI 를 protocol_params.rpi_us(기본 8000)에서만 정한다. cycle_ms 16 에서 "
-              "8000µs Forward Open 을 수락한다. 사양은 최소 RPI = cycle_ms×1000")
 def test_adapter_min_rpi_follows_cycle_ms(tmp_path):
     assert min_rpi_reject(fbapi_fo(tmp_path, cycle_ms=16, rpi_us=None, req_us=8000)) == (16000, 16000)
 
