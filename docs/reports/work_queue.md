@@ -1,11 +1,13 @@
 # 작업 큐 — 구현 에이전트용 이슈 순서
 
 인수인계 문서([`structure_handoff_20260930.md`](structure_handoff_20260930.md))의 T 항목을 **처리 순서대로** 나열한다.
-검증 담당(Claude)의 일일 루틴이 이 표를 보고 GitHub 이슈를 만든다. 구현 에이전트(Grok)는 이슈를 번호 순서대로 하나씩 처리한다.
+검증 담당(Claude)의 일일 루틴이 이 표를 보고 GitHub 이슈를 만든다. 구현 에이전트(Grok)는 열린 큐 이슈를 하나씩 처리하되, `release-gate` 라벨 이슈를 먼저, 그 안에서는 이슈 번호 순서대로 한다 (담당자 결정 2026-12-19).
 
 ## 운영 규칙
 
 - **열린 큐 이슈는 최대 6개**다 (`needs-human` 라벨 이슈는 세지 않는다). 이슈 제목은 `[큐 NN] T.. — 요약`, 라벨은 `grok-queue`.
+- 아래 "v0.2.0 릴리스 게이트" 표의 행으로 만든 이슈에는 `release-gate` 라벨을 더 붙이고, 본문 맨 위에 "열린 큐 이슈 중 먼저 처리" 안내를 넣는다
+  (담당자 결정 2026-12-19: 게이트 이슈가 1~2주 PR 없이 남아 같은 `.c` 파일의 다른 게이트 행 발행까지 막던 것을 푼다. 검증 기준은 같다).
 - 일일 루틴(매일 12:52 KST)이 하는 일:
   1. 열린 PR 을 검증하고, 병합 정책(`.claude/skills/verify-pr/SKILL.md` 9단계)에 맞으면 병합한다. PR 본문의 `Closes #N` 으로 이슈가 닫힌다.
   2. 열린 큐 이슈가 6개보다 적으면, 아래 표에서 **아직 이슈가 없는 행**을 다음 순서로 채운다 (이슈 본문은 맨 아래 템플릿).
@@ -176,7 +178,7 @@
 | 148 | A20261203-1 | EIP 입문서에 남은 낡은 서술 7곳 (ACD State, O→T ID 에코, transport 검사, SendUnitData 상태, T→O 목적지 고정, FO 실패 general, EDS Param1) | `docs/` | 없음 | 출처 #261 제안 1~7, 보고서 [audits/20261203-eip-primer-followups.md](audits/20261203-eip-primer-followups.md). 문서만 |
 | 149 | A20261206-1 | Modbus 입문서의 서버 타이밍 서술 3곳 (§6.8 주기적 폴링 서버, §9.7 표, 부록 D 17행) 이 #269 (이벤트 구동) 뒤 낡음 | `docs/` | 없음 | 출처 #269 제안, 보고서 [audits/20261206-fuzz.md](audits/20261206-fuzz.md). 문서만 |
 | 150 | A20261207-1 | EIP LLDP TTL 을 `uint16×uint16` 을 `int` 로 곱해 signed overflow (UB), 65535 초과 시 TTL 잘림 — CIP Set_Attribute_Single 0x109 Attr 2/3 로 원격에서 설정 가능, `fuzz` job 확률적 FAIL (높음) | `stacks/ethernetip/`, `tests/` | 없음 | 출처 #274 제안, 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md) |
-| 151 | A20261207-2 | EIP·PN 입문서 낡은 서술 4곳 — `ethernetip.md` 5.7 Forward Close IP 검사 없음·6.7 "없어도 성공", `profinet.md` 0.5·0.11 기본 MAC (#272·#275 뒤) | `docs/` | 없음 | 출처 #272 발견 1·2, #275 발견 2. 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md). 문서만. 추가 (2026-12-15): #289 뒤 `ethernetip.md` 1231-1234 (경로 해석)·1622-1624 (Input/Listen Only·멀티캐스트)·2243·2275 도 함께 ([audits/20261215-proposals.md](audits/20261215-proposals.md)). 추가 (2026-12-18, #308 제안): `ethernetip.md` 898·901·1968 의 Sockaddr 0x8001 서술 ([audits/20261218-proposals.md](audits/20261218-proposals.md)) |
+| 151 | A20261207-2 | EIP·PN 입문서 낡은 서술 4곳 — `ethernetip.md` 5.7 Forward Close IP 검사 없음·6.7 "없어도 성공", `profinet.md` 0.5·0.11 기본 MAC (#272·#275 뒤) | `docs/` | 없음 | 출처 #272 발견 1·2, #275 발견 2. 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md). 문서만. 추가 (2026-12-15): #289 뒤 `ethernetip.md` 1231-1234 (경로 해석)·1622-1624 (Input/Listen Only·멀티캐스트)·2243·2275 도 함께 ([audits/20261215-proposals.md](audits/20261215-proposals.md)). 추가 (2026-12-18, #308 제안): `ethernetip.md` 898·901·1968 의 Sockaddr 0x8001 서술 ([audits/20261218-proposals.md](audits/20261218-proposals.md)). 추가 (2026-12-19, #312 제안): `ethernetip.md` 1172-1173·1534·2335-2337·2345-2350·2721 의 Class 1 크기 서술 (bare Assembly 크기 수락, CTT 기본 크기) ([audits/20261219-proposals.md](audits/20261219-proposals.md)) |
 | 152 | A20261212-1 | `fuzz_pn_eth` O→T 주입이 CycleCounter 를 늘 1 로 보내 #290 뒤 두 번째 입력부터 O→T 소비 경로에 닿지 않음 (낮음) | `tests/` | 없음 | 출처 #290 "발견한 다른 문제". 보고서 [audits/20261212-proposals.md](audits/20261212-proposals.md). `tests/fuzz/fuzz_pn_eth.c` 만 |
 | 153 | A20261213-1 | Modbus 서버 이벤트 루프가 응답을 읽지 않는 마스터 하나로 CPU 를 다 씀 (tx 꼬리가 남아도 POLLIN 대기, #269 회귀) (중간) | `stacks/modbus/`, `tests/` | A20261213-1 | 2026-12-13 감사 (opus). 보고서 [audits/20261213-modbus.md](audits/20261213-modbus.md). 오라클 `test_modbus_audit_20261213.py` |
 | 154 | A20261213-2 | Modbus 클라이언트가 PDU 주소 10000 이상을 읽지도 쓰지도 못함 (미러 범위 `MB_MAP_REGS_MAX`, SunSpec 40000 불가) (중간) | `stacks/modbus/`, `tests/` (필요하면 `adapters/modbus/`) | A20261213-2 | 같은 보고서. SLMP 큐 71·72 와 같은 유형 |
