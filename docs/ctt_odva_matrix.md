@@ -35,7 +35,7 @@ DUT: self-implemented `stacks/ethernetip/` (Adapter Class 1 + UCMM +
 | `class1_lifetime_dual.yaml` | second Exclusive Owner rejected | mock | FO A up, FO B ownership conflict (cip status 1), Close A brings Class 1 down. `EIP-A-CM-003` |
 | `class1_cyclic_metrics.yaml` | Class 1 cyclic metrics | mock | 48 cycles, late/missed/jitter vs RPI. `EIP-A-CYC-002` |
 | `class1_cycle_4ms.yaml` | Class 1 4 ms metrics | mock | `rpi_us: 4000`. `EIP-A-CYC-003` |
-| `sec_integrity_fo.yaml` | 자체 보안 프로파일 HMAC (lab) | mock | unsigned FO 거부, HMAC 수락. CPF item `0x00C1` 은 이 저장소 프로파일. ODVA CIP Security 아님. `EIP-A-SEC-001` |
+| `sec_integrity_fo.yaml` | 자체 보안 프로파일 HMAC (lab) | mock | unsigned FO 거부, HMAC 수락, class 0x5E 는 `0x05` (Path destination unknown). CPF item `0x00C1` 은 이 저장소 프로파일. ODVA CIP Security 아님. `EIP-A-SEC-001` |
 | `fo_bad_hmac.yaml` | 자체 보안 프로파일 bad HMAC | mock | item 있음, MAC 불량. `EIP-A-NEG-001` |
 | `encap_malformed.yaml` | Encapsulation truncated / unknown cmd | mock | fail closed. `EIP-A-NEG-002` |
 | `io_without_fo.yaml` | Class 1 reject (no FO) | mock | produce 없음. `EIP-A-NEG-003` |
@@ -59,7 +59,8 @@ DUT: self-implemented `stacks/ethernetip/` (Adapter Class 1 + UCMM +
 
 자체 보안 프로파일 (HMAC 무결성 / TLS-PSK, ODVA CIP Security 아님, 인증 주장 아님).
 상세는 `docs/ethernetip_stack.md`. config 키는 `security_class` 다.
-ODVA CIP Security 할당 item 코드를 사칭하지 않는다. 매트릭스의 HMAC 행은
+ODVA CIP Security 할당 item 코드를 사칭하지 않으며, 표준 클래스 0x5E 로도 응답하지 않는다
+(general status `0x05`, Path destination unknown). 매트릭스의 HMAC 행은
 mutating UCMM / Forward Open 에 CPF `0x00C1` 이 없으면 거부하는 회귀다.
 HMAC 불량은 `EIP-A-NEG-001`.
 

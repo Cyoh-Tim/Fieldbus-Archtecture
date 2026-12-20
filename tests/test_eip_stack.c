@@ -445,51 +445,54 @@ static void test_security_integrity(void)
            "sec FO with mac");
     expect(eip_stack_class1_up(s) == 1, "class1 up with valid MAC");
 
-    /* Security object capability */
-    uint8_t get[8];
-    get[0] = CIP_SVC_GET_ATTR_SINGLE;
-    get[1] = 3;
-    get[2] = 0x20;
-    get[3] = CIP_CLASS_EIP_SECURITY;
-    get[4] = 0x24;
-    get[5] = 1;
-    get[6] = 0x30;
-    get[7] = 2;
-    boff = 0;
-    eip_wr_le32(body + boff, 0);
-    boff += 4;
-    eip_wr_le16(body + boff, 0);
-    boff += 2;
-    eip_wr_le16(body + boff, 2);
-    boff += 2;
-    eip_wr_le16(body + boff, EIP_ITEM_NULL_ADDR);
-    boff += 2;
-    eip_wr_le16(body + boff, 0);
-    boff += 2;
-    eip_wr_le16(body + boff, EIP_ITEM_UNCONNECTED_DATA);
-    boff += 2;
-    eip_wr_le16(body + boff, 8);
-    boff += 2;
-    memcpy(body + boff, get, 8);
-    boff += 8;
-    memset(req, 0, sizeof(req));
-    eip_wr_le16(req + 0, EIP_CMD_SENDRRDATA);
-    eip_wr_le16(req + 2, (uint16_t)boff);
-    eip_wr_le32(req + 4, sess);
-    memcpy(req + EIP_ENCAP_HDR_SIZE, body, boff);
-    resp_len = 0;
-    expect(eip_stack_handle_encap(s, req, EIP_ENCAP_HDR_SIZE + boff, resp,
-                                  sizeof(resp), &resp_len) == 0,
-           "security object get");
-    int found_cap = 0;
-    for (size_t i = 0; i + 4 <= resp_len; i++) {
-        if (resp[i] == 0x01 && resp[i + 1] == 0x00 && resp[i + 2] == 0x00 &&
-            resp[i + 3] == 0x00) {
-            found_cap = 1; /* caps = integrity bit */
-            break;
-        }
+    /* Class 0x5E (EtherNet/IP Security Object) must not expose the custom profile */
+    for (uint8_t attr = 1; attr <= 3; attr++) {
+        uint8_t get[8];
+        get[0] = CIP_SVC_GET_ATTR_SINGLE;
+        get[1] = 3;
+        get[2] = 0x20;
+        get[3] = CIP_CLASS_EIP_SECURITY;
+        get[4] = 0x24;
+        get[5] = 1;
+        get[6] = 0x30;
+        get[7] = attr;
+        boff = 0;
+        eip_wr_le32(body + boff, 0);
+        boff += 4;
+        eip_wr_le16(body + boff, 0);
+        boff += 2;
+        eip_wr_le16(body + boff, 2);
+        boff += 2;
+        eip_wr_le16(body + boff, EIP_ITEM_NULL_ADDR);
+        boff += 2;
+        eip_wr_le16(body + boff, 0);
+        boff += 2;
+        eip_wr_le16(body + boff, EIP_ITEM_UNCONNECTED_DATA);
+        boff += 2;
+        eip_wr_le16(body + boff, 8);
+        boff += 2;
+        memcpy(body + boff, get, 8);
+        boff += 8;
+        memset(req, 0, sizeof(req));
+        eip_wr_le16(req + 0, EIP_CMD_SENDRRDATA);
+        eip_wr_le16(req + 2, (uint16_t)boff);
+        eip_wr_le32(req + 4, sess);
+        memcpy(req + EIP_ENCAP_HDR_SIZE, body, boff);
+        resp_len = 0;
+        expect(eip_stack_handle_encap(s, req, EIP_ENCAP_HDR_SIZE + boff, resp,
+                                      sizeof(resp), &resp_len) == 0,
+               "class 0x5E get encap");
+        const size_t cip_off = EIP_ENCAP_HDR_SIZE + 16;
+        expect(resp_len >= cip_off + 4 &&
+                   eip_rd_le16(resp + EIP_ENCAP_HDR_SIZE + 12) ==
+                       EIP_ITEM_UNCONNECTED_DATA &&
+                   eip_rd_le16(resp + EIP_ENCAP_HDR_SIZE + 14) == 4 &&
+                   resp[cip_off] == (CIP_SVC_GET_ATTR_SINGLE | 0x80) &&
+                   resp[cip_off + 1] == 0x00 &&
+                   resp[cip_off + 2] == CIP_STATUS_PATH_DEST &&
+                   resp[cip_off + 3] == 0x00,
+               "class 0x5E attr rejected with path destination unknown");
     }
-    expect(found_cap, "security capability integrity bit");
 
     eip_stack_destroy(s);
 }

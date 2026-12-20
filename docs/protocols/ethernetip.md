@@ -588,10 +588,10 @@ EtherNet/IP 패킷 IP 헤더의 **DSCP** (우선순위) 값을 정하는 객체.
 
 - **Port (0xF4)** [사양] 인스턴스 attr: 1 Port Type (UINT, TCP/IP = 4 — 사양서 확인 필요), 2 Port Number,
   3 Link Object, 4 Port Name, 7 Node Address. [저장소] attr 1 = 0, attr 2 = 1 만 (`eip_cip.c:501-516`).
-- **EtherNet/IP Security (0x5E)** 는 ODVA CIP Security(Volume 8) 가 정의한 클래스 코드다. [저장소] 는 이 클래스 코드에
-  **자체 보안 프로파일** 의 속성을 얹었다 (ODVA CIP Security 아님, 인증 주장 아님): attr 1 = `security_class`, attr 2 = 능력 비트(bit0 HMAC, bit1 TLS-PSK),
-  attr 3 = TLS-PSK TCP 포트 (`eip_cip.c` 의 0x5E Get). 사양의 0x5E 속성(State, Capability Flags, Available/Allowed
-  Cipher Suites, PSK, Active Certificate 등 — 사양서 확인 필요)과 **호환되지 않는다**. 7장 참고.
+- **EtherNet/IP Security (0x5E)** 는 ODVA CIP Security(Volume 8) 가 정의한 클래스 코드다. [저장소] 의 보안은
+  ODVA CIP Security 가 아닌 **자체 보안 프로파일** 이므로 이 클래스로 응답하지 않는다 — `0x5E` 요청은 없는 객체로 처리되어
+  general status `0x05` (Path destination unknown) 를 반환한다 (`eip_cip.c`). `CIP_CLASS_EIP_SECURITY` 식별자는 표준
+  클래스 번호 상수로만 남아 있다. 7장 참고.
 
 ### 4.11 LLDP Management (0x109) / LLDP Data Table (0x10A)
 
@@ -623,7 +623,7 @@ ODVA 는 최근 CT 에서 LLDP 송신과 LLDP Management 객체를 요구한다 
 2. Class 0x01 & inst 1   → Get single / GAA / Reset / Set attr17
 3. Class 0x02 & inst 1 & Get single
 4. Class 0x04 (인스턴스 무관) → Get/Set  (없는 인스턴스는 0x05)
-5. Class 0xF5, 0xF6, 0x48, 0xF4, 0x5E, 0x109 (inst 1)
+5. Class 0xF5, 0xF6, 0x48, 0xF4, 0x109 (inst 1)
 6. Class 0x10A → 0x05
 7. 그 외 전부 → 0x05 Path destination unknown
 ```
@@ -1752,7 +1752,7 @@ C1 00 20 00  03 5B B8 1E A4 4C 25 CA FB F0 7B BD F7 A1 92 B6
 | 메시지 포맷 변경 | 없음 (전송층에서 보호) | CPF 에 비표준 아이템 0x00C1 추가 |
 | 키 | 인증서 또는 PSK, 객체로 관리 | config 파일의 PSK 하나 (`psk_hex`) |
 | 재전송(replay) 방지 | TLS/DTLS 레코드 순번 | **없음** — 같은 세션 안에서 같은 요청+MAC 재전송 가능 |
-| 보안 객체 | 0x5D/0x5E/0x5F 표준 속성 | 0x5E 에 저장소 고유 속성 3개 |
+| 보안 객체 | 0x5D/0x5E/0x5F 표준 속성 | 없음 (`0x5E` 요청은 `0x05` Path destination unknown) |
 | 평문 포트 | 정책으로 차단 가능 | 항상 열림 |
 | 식별 | 인증서 주체 / PSK identity | identity 무시 |
 
@@ -2749,7 +2749,7 @@ EtherNet/IP 기본 프로토콜(CIP Security 없이)은 **인증·암호화가 �
 | D29 | QoS 속성 번호 | 1 Tag enable, 2-3 PTP, 4-8 DSCP (사양서 확인) | 1~5 = Urgent~Explicit | `eip_cip.c:448-468` | C |
 | D30 | QoS 적용 | 소켓 DSCP 설정 | 저장만 | (IP_TOS 없음) | I |
 | D31 | Port attr 1 | Port Type (TCP/IP = 4, 사양서 확인) | 0 | `eip_cip.c:504-507` | C |
-| D32 | 0x5E 보안 객체 | Vol 8 속성 | 저장소 고유 속성 | `eip_cip.c:519-546` | I, C |
+| D32 | 0x5E 보안 객체 | Vol 8 속성 | 미구현 (`0x05` Path destination unknown; 자체 보안 프로파일은 0x5E 로 노출하지 않음) | `eip_cip.c` | I, C |
 | D33 | ODVA CIP Security | TLS/DTLS 전체 세션 | 자체 보안 프로파일만 (HMAC CPF 0x00C1 + TLS-PSK, 평문 병존, I/O 무보호, replay 방지 없음). ODVA CIP Security 아님 | `eip_sec.c` | S, I |
 | D34 | Assembly Set | 길이 정확히, 소유 연결 시 거부 | 절단/부분 쓰기, 입력 Assembly 도 허용 | `eip_path_asm.c:271-283` | C, S |
 | D35 | FO 응답 API | 실제 지킬 주기 | 최소 미만은 `0x01`/`0x0112`(허용 RPI 포함). 수락 시 API 는 최소의 배수. 생산 호출은 여전히 `poll_cycle` (6.5) | `rpi_actual_us` | I |
