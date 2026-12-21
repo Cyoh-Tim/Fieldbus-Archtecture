@@ -14,6 +14,7 @@ import time
 
 import pymcprotocol
 import pytest
+from pymcprotocol.mcprotocolerror import MCProtocolError
 
 from conftest import REPO, dut_path, free_port, known_defect, wait_tcp
 
@@ -814,3 +815,173 @@ def test_example_slmp_config_points_do_not_overlap(path):
     clashes = [(a[0], b[0]) for i, a in enumerate(ranges) for b in ranges[i + 1:]
                if a[1] == b[1] and a[2] <= b[3] and b[2] <= a[3]]
     assert not clashes, f"{path.name}: 겹치는 포인트 {clashes} — 범위 {ranges}"
+
+
+# ======================================================================
+# 2026-12-20 감사 (A20261220-1, -2) — docs/reports/audits/20261220-slmp.md
+# ======================================================================
+# ---------------------------------------------------------------- A20261220-1: 3E 헤더 필드 범위
+# 3E 요청 헤더의 네트워크 번호·PC 번호·요구처 멀티드롭 국번은 1바이트, 요구처 유닛 I/O 번호·감시 타이머는 2바이트다
+# (입문서 docs/protocols/slmp.md 5.2 절 표). 오라클 pymcprotocol 0.3.0 Type3E.setaccessopt 는 범위 밖 값을
+# ValueError ("pc must be 0 <= pc <= 255" 등) 로 거절하고, 표준 socket.connect 는 65535 를 넘는 포트를 OverflowError 로 거절한다.
+# 저장소 어댑터가 범위 밖 값을 잘라 쓰면 설정과 다른 국·모듈·포트로 요청이 나간다 (예: pc_no 256 → 0x00).
+# 기대: fb_open 이 실패한다 (init 이 -EINVAL + LOG_ERROR). 판정은 가짜 PLC 가 받은 요청 헤더다 (저장소 코드를 쓰지 않는다).
+class HeaderPlc:
+    """Binary 3E 서버 (MELSEC 역할). 받은 요청의 앞 11바이트(서브헤더~감시 타이머)를 기록하고,
+    0401 워드 읽기에는 0x1234 를, 1401 에는 0000 으로 답한다."""
+
+    def __init__(self):
+        self.port = free_port()
+        self.headers = []
+        self._srv = socket.socket()
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", self.port))
+        self._srv.listen(4)
+        threading.Thread(target=self._accept_loop, daemon=True).start()
+
+    def _accept_loop(self):
+        while True:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _recv_exact(conn, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                return None
+            buf += chunk
+        return buf
+
+    def _serve(self, conn):
+        with conn:
+            while True:
+                hdr = self._recv_exact(conn, 9)
+                if hdr is None:
+                    return
+                body = self._recv_exact(conn, struct.unpack_from("<H", hdr, 7)[0])
+                if body is None:
+                    return
+                self.headers.append((hdr + body[:2]).hex(" "))
+                command = struct.unpack_from("<H", body, 2)[0]
+                points = struct.unpack_from("<H", body, 10)[0] if len(body) >= 12 else 0
+                data = b"\x34\x12" * points if command == 0x0401 else b""
+                rsp = b"\xD0\x00" + hdr[2:7] + struct.pack("<HH", 2 + len(data), 0) + data
+                try:
+                    conn.sendall(rsp)
+                except OSError:
+                    return
+
+    def close(self):
+        self._srv.close()
+
+
+@known_defect("A20261220-1", "protocol_params 의 network_no/pc_no/dest_multidrop(1B)·dest_module_io/monitoring_timer(2B)·port 를 "
+              "범위 검사 없이 잘라 써서 fb_open 이 성공하고 다른 국·포트로 요청이 나간다")
+@pytest.mark.parametrize(
+    "key,value",
+    [("pc_no", 256), ("network_no", 257), ("dest_multidrop", 257), ("dest_module_io", 0x103E0),
+     ("monitoring_timer", 0x10001), ("port", "PLC+65536")],
+    ids=["pc_no=256", "network_no=257", "dest_multidrop=257", "dest_module_io=0x103E0",
+         "monitoring_timer=0x10001", "port=+65536"],
+)
+def test_client_header_field_out_of_range_rejected(tmp_path, key, value):
+    plc = HeaderPlc()
+    opened, wrote = _client_write_once(tmp_path, plc, {key: plc.port + 65536 if value == "PLC+65536" else value})
+    # 범위 밖 설정은 열리지 않아야 하고, 가짜 PLC 에 아무 요청도 닿지 않아야 한다.
+    assert opened != ["OPEN", "0"] and not plc.headers, (opened, wrote, plc.headers)
+
+
+def _client_write_once(tmp_path, plc, extra):
+    """클라이언트 모드 어댑터를 plc 에 붙여 D100 에 한 번 쓰고 (OPEN 응답, W 응답) 을 돌려준다."""
+    params = {"role": "client", "plc_ip": "127.0.0.1", "port": plc.port, "timeout_ms": 300}
+    params.update(extra)
+    cfg = {"protocol": "slmp", "device": {"name": "oracle", "role": "client"}, "cycle_ms": 5,
+           "protocol_params": params,
+           "points": [{"name": "out", "access": "read", "data_type": "uint16",
+                       "address": {"slmp": {"device_code": "D", "start": 100}}}]}
+    path = tmp_path / "slmp_range.json"
+    path.write_text(json.dumps(cfg))
+    app = AppPipe(path)
+    try:
+        wrote = None
+        if app.opened == ["OPEN", "0"]:
+            app.cmd("START")
+            wrote = app.cmd("WU32 out 0x1234")
+            time.sleep(0.1)
+    finally:
+        app.close()
+        plc.close()
+    return app.opened, wrote
+
+
+# 대조군 (지금도 통과): 범위 안의 값은 그 바이트 그대로 헤더에 실린다 (pymcprotocol setaccessopt 도 받는 값).
+def test_client_header_fields_in_range(tmp_path):
+    plc = HeaderPlc()
+    opened, wrote = _client_write_once(tmp_path, plc, {"network_no": 1, "pc_no": 2, "dest_module_io": 0x03E0,
+                                                       "dest_multidrop": 3, "monitoring_timer": 4})
+    assert opened == ["OPEN", "0"] and wrote == ["W", "0"], (opened, wrote)
+    assert plc.headers == ["50 00 01 02 e0 03 03 0e 00 04 00"], plc.headers
+
+
+# ---------------------------------------------------------------- A20261220-2: 음수 map_bits
+# map_bits 는 서버(시뮬)·캐시의 비트 디바이스 맵 크기다 (docs/slmp_stack.md 6.1, 입문서 7.2 "맵 밖은 C056h").
+# 음수 (-1..-15) 를 주면 비트 용량은 0xFFFFFFF1 이상으로 잡히는데 워드 저장소는 (용량 + 15) / 16 이 uint32 로 넘쳐 0 워드다.
+# 그러면 pymcprotocol 의 정상 요청 "M100000 1점 쓰기" 가 할당 밖 힙(단어 6250)에 쓰이고 0000 으로 답한다 (ASan: heap-buffer-overflow).
+# 기대 (둘 중 하나면 통과): fb_open 이 실패하거나, 맵이 실제로 담지 못하는 M100000 쓰기를 이상 응답(엔드 코드 ≠ 0)으로 거절한다.
+@known_defect("A20261220-2", "map_bits 음수에서 비트 슬롯 워드 수가 uint32 로 넘쳐 0 이 되고, 원격 비트 쓰기가 할당 밖 힙에 들어간다")
+def test_server_negative_map_bits_rejected(tmp_path):
+    port = free_port()
+    cfg = {"protocol": "slmp", "device": {"name": "oracle", "role": "server"}, "cycle_ms": 5,
+           "protocol_params": {"role": "server", "ip": "127.0.0.1", "port": port, "map_bits": -1},
+           "points": [{"name": "p", "access": "readwrite", "data_type": "uint16",
+                       "address": {"slmp": {"device_code": "D", "start": 0}}}]}
+    path = tmp_path / "slmp_mapbits.json"
+    path.write_text(json.dumps(cfg))
+    app = AppPipe(path)
+    try:
+        if app.opened != ["OPEN", "0"]:
+            return  # init 이 거절 = 기대 동작
+        assert app.cmd("START") == ["START", "0"]
+        wait_tcp(port)
+        c = pymcprotocol.Type3E(plctype="Q")
+        c.soc_timeout = 2
+        c.connect("127.0.0.1", port)
+        try:
+            with pytest.raises(MCProtocolError):
+                c.batchwrite_bitunits(headdevice="M100000", values=[1])
+        finally:
+            c.close()
+    finally:
+        app.close()
+
+
+# 대조군 (지금도 통과): 양수 map_bits 는 그 크기까지 받고, 넘는 비트는 C056 으로 거절한다 (입문서 7.2).
+def test_server_small_map_bits_bounds(tmp_path):
+    port = free_port()
+    cfg = {"protocol": "slmp", "device": {"name": "oracle", "role": "server"}, "cycle_ms": 5,
+           "protocol_params": {"role": "server", "ip": "127.0.0.1", "port": port, "map_bits": 16},
+           "points": [{"name": "p", "access": "readwrite", "data_type": "uint16",
+                       "address": {"slmp": {"device_code": "D", "start": 0}}}]}
+    path = tmp_path / "slmp_mapbits16.json"
+    path.write_text(json.dumps(cfg))
+    app = AppPipe(path)
+    try:
+        assert app.opened == ["OPEN", "0"] and app.cmd("START") == ["START", "0"]
+        wait_tcp(port)
+        c = pymcprotocol.Type3E(plctype="Q")
+        c.soc_timeout = 2
+        c.connect("127.0.0.1", port)
+        try:
+            c.batchwrite_bitunits(headdevice="M15", values=[1])
+            assert c.batchread_bitunits(headdevice="M15", readsize=1) == [1]
+            with pytest.raises(MCProtocolError):
+                c.batchwrite_bitunits(headdevice="M16", values=[1])
+        finally:
+            c.close()
+    finally:
+        app.close()

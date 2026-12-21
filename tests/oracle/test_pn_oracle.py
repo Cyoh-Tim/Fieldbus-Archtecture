@@ -1809,3 +1809,55 @@ def test_alarm_ack_from_wrong_source_ignored(pn_dut, kw, src_ep, desc):
     out += pn_dut.cmd("POLL 150")  # RTATimeoutFactor 1 = 100 ms 뒤 재전송
     retx = [r for r in a1115_rta_frames(out) if r[4] == 0x11 and struct.unpack(">H", r[6:8])[0] == seq]
     assert retx, f"{desc}: AR 컨트롤러가 아닌 ACK-RTA 로 대기 중 알람(SendSeq 0x{seq:04x})의 재전송이 멈췄다"
+
+
+# ---------------------------------------------------------------- 어댑터 최소 주기 (A20261220-3)
+# 인수인계 T5: 데몬은 cycle_ms 마다 poll_cycle 을 돌리므로 실제 최소 송신 간격은 cycle_ms 다. PN 은 IOCR 주기
+# (SCF×RR×31.25 µs) 가 장치 최소 주기보다 짧은 Connect 를 PNIO 에러 DB 81 02 0B (ErrorCode2 11, p-net pf_cmdev.c
+# MinDeviceInterval 검사) 로 거부해야 한다. 스택의 최소 주기는 cfg.cycle_us 인데, 어댑터가 그것을 protocol_params.cycle_us
+# (기본 8000) 에서만 정하고 cycle_ms 를 보지 않는다 (#314 의 set_cycle_ms 콜백을 PN 어댑터가 쓰지 않음). EIP A20261017-1 과 같은 유형.
+def _pn_cycle_app(tmp_path, cycle_ms, **params):
+    p = dict(APP_BASE_PARAMS, security_class=0, **params)
+    if "cycle_us" not in params:
+        p.pop("cycle_us")
+    cfg = {"protocol": "profinet", "device": {"name": "oracle-app", "role": "server"},
+           "cycle_ms": cycle_ms, "protocol_params": p, "points": []}
+    path = tmp_path / f"pn_cycle_{cycle_ms}_{len(params)}.json"
+    path.write_text(json.dumps(cfg))
+    return PnApp(path)
+
+
+@known_defect("A20261220-3", "PN 어댑터가 최소 주기를 protocol_params.cycle_us(기본 8000)에서만 정한다. cycle_ms 16 에서 "
+              "8 ms Connect(SCF 32×RR 8) 를 수락한다. 사양·T5 는 최소 주기 = cycle_ms 로 DB 81 02 0B")
+def test_adapter_min_cycle_follows_cycle_ms(tmp_path):
+    app = _pn_cycle_app(tmp_path, 16)
+    try:
+        assert app.opened(), app.startup
+        rsp = rpc_response(app.rpc(raw(connect_pdu(scf=32, rr=8))))
+        assert rsp is not None, "Connect 응답 없음"
+        status, _ = ndr_response(rsp)
+        assert status == 0xDB81020B, f"PNIOStatus {status:08x}"
+    finally:
+        app.close()
+
+
+# 대조군 (지금도 통과): cycle_us 16000 을 명시하면 같은 Connect 를 거부한다 — 어댑터→스택 경로 자체는 맞다.
+def test_adapter_min_cycle_from_cycle_us_param(tmp_path):
+    app = _pn_cycle_app(tmp_path, 16, cycle_us=16000)
+    try:
+        assert app.opened(), app.startup
+        status, _ = ndr_response(rpc_response(app.rpc(raw(connect_pdu(scf=32, rr=8)))))
+        assert status == 0xDB81020B, f"PNIOStatus {status:08x}"
+    finally:
+        app.close()
+
+
+# 대조군 (지금도 통과): cycle_ms 16 에서 16 ms Connect (SCF 32×RR 16) 는 받는다.
+def test_adapter_cycle_ms_16_accepts_16ms_connect(tmp_path):
+    app = _pn_cycle_app(tmp_path, 16)
+    try:
+        assert app.opened(), app.startup
+        assert rtc1_frames(app, scf=32, rr=16), "16 ms Connect 뒤 RTC1 없음"
+    finally:
+        app.close()
+
