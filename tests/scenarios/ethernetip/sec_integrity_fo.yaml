@@ -43,5 +43,4 @@ steps:
     instance: 1
     attribute: 2
     expect:
-      cip_status: 0
-      u32: 1
+      cip_status: 5

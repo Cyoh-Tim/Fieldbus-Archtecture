@@ -668,36 +668,6 @@ static int handle_object(eip_stack_t *s, unsigned auth, uint8_t service,
         return 0;
     }
 
-    /* Class 0x5E attributes are the repository profile, not ODVA CIP Security. */
-    if (class_id == CIP_CLASS_EIP_SECURITY && instance == 1 &&
-        service == CIP_SVC_GET_ATTR_SINGLE) {
-        size_t hdr = cip_ok_header(resp, resp_cap, service);
-        if (attribute == 1 && resp_cap >= hdr + 2) {
-            eip_wr_le16(resp + hdr, (uint16_t)s->cfg.security_class);
-            *resp_len = hdr + 2;
-            return 0;
-        }
-        if (attribute == 2 && resp_cap >= hdr + 4) {
-            uint32_t caps = 0;
-            if (s->cfg.security_class >= EIP_SECURITY_CLASS_1) {
-                caps |= 0x1;
-            }
-            if (s->cfg.security_class >= EIP_SECURITY_CLASS_2) {
-                caps |= 0x2;
-            }
-            eip_wr_le32(resp + hdr, caps);
-            *resp_len = hdr + 4;
-            return 0;
-        }
-        if (attribute == 3 && resp_cap >= hdr + 2) {
-            eip_wr_le16(resp + hdr, (uint16_t)s->cfg.secure_tcp_port);
-            *resp_len = hdr + 2;
-            return 0;
-        }
-        *resp_len = cip_error(resp, resp_cap, service, CIP_STATUS_ATTR_NSUP, 0);
-        return 0;
-    }
-
     /* LLDP Management Object (0x109) — TX required for first-time cert */
     if (class_id == CIP_CLASS_LLDP_MGMT && instance == 1) {
         if (service == CIP_SVC_GET_ATTR_SINGLE) {

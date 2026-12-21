@@ -12,7 +12,7 @@ SOC 초안: [`ethernetip_soc.md`](ethernetip_soc.md).
 | 항목 | 상태 |
 |------|------|
 | Encapsulation TCP 44818 | RegisterSession, ListIdentity/Services, SendRRData |
-| CIP objects | Identity(+Reset/Protection/ACD state), Assembly, CM, Msg Router, QoS(DSCP), Port, TCP/IP(+ACD), Ethernet Link, 0x5E 자체 보안 프로파일 속성, LLDP Management(0x109) |
+| CIP objects | Identity(+Reset/Protection/ACD state), Assembly, CM, Msg Router, QoS(DSCP), Port, TCP/IP(+ACD), Ethernet Link, LLDP Management(0x109) |
 | Class 1 I/O | UDP 2222, FO/Large FO/Close, RPI produce, **watchdog timeout** |
 | LLDP | TX + Management Object (수신/Data Table 없음 — 단일 포트 어댑터 경로) |
 | ACD | TCP/IP status + Identity Minor Recoverable Fault (CT23 guidance) |
@@ -29,7 +29,7 @@ SOC 초안: [`ethernetip_soc.md`](ethernetip_soc.md).
 config 키 이름은 `security_class` 다. `EIP_SECURITY_CLASS_*` 도 그대로다.
 ODVA Vol 8 (TLS/DTLS, 객체 0x5D/0x5E/0x5F 의 표준 속성, ListIdentity 0x0086) 이 아니다.
 `security_class` ≥ 1 이면 표준 Originator 의 Forward Open 은 MAC 이 없어 거절된다.
-0x5E Get 속성은 이 프로파일의 값이고, ODVA EtherNet/IP Security Object 속성이 아니다.
+표준 클래스 0x5E (EtherNet/IP Security Object) 로는 응답하지 않으며, 0x5E 요청에는 general status 0x05 (Path destination unknown) 를 반환한다.
 
 | `security_class` | 동작 |
 |------------------|------|

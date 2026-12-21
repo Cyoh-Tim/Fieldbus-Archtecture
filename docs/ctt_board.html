@@ -282,7 +282,7 @@
 <!-- CTT_BOARD_DATA_BEGIN -->
 <script type="application/json" id="ctt-board-data">
 {
-  "generated_at": "2026-12-02T06:03:33Z",
+  "generated_at": "2026-12-20T06:07:01Z",
   "generator": "tools/ctt/gen_board_data.py",
   "disclaimer": "내부 CTT 보드입니다. 내부 bundle-grade 게이트 ≠ PI / ODVA / Modbus.org / Mitsubishi 공식 인증. 배지는 시나리오가 기본 mock CI(`ctest -LE soak_ci`)에 등록되는지·매트릭스에 갭/범위 밖으로 적혀 있는지를 분류한 것이며, 이 페이지가 ctest 를 실행하지는 않습니다.",
   "ci_default": "ctest --test-dir build --output-on-failure -LE soak_ci",
@@ -2219,7 +2219,7 @@
       "path": "tests/scenarios/ethernetip/sec_integrity_fo.yaml",
       "title": "자체 보안 프로파일 HMAC (lab)",
       "title_ko": "자체 보안 프로파일 HMAC (lab)",
-      "description": "unsigned FO 거부, HMAC 수락. CPF item 0x00C1 은 이 저장소 프로파일. ODVA CIP Security 아님. EIP-A-SEC-001",
+      "description": "unsigned FO 거부, HMAC 수락, class 0x5E 는 0x05 (Path destination unknown). CPF item 0x00C1 은 이 저장소 프로파일. ODVA CIP Security 아님. EIP-A-SEC-001",
       "status": "pass",
       "reason": "covered in default mock CI (ctest -LE soak_ci)",
       "ctest_name": "ctt_eip_sec_integrity_fo",
