@@ -263,8 +263,8 @@ int pn_eth_parse(const uint8_t *frame, size_t len, const uint8_t **payload,
                  size_t *plen, uint16_t *ethertype, const uint8_t **dst,
                  const uint8_t **src);
 
-void pn_dcp_on_frame(pn_stack_t *s, const uint8_t *src, const uint8_t *payload,
-                     size_t plen);
+void pn_dcp_on_frame(pn_stack_t *s, const uint8_t *dst, const uint8_t *src,
+                     const uint8_t *payload, size_t plen);
 int pn_dcp_verify_set(const pn_stack_t *s, const uint8_t *payload, size_t plen);
 void pn_dcp_send_hello(pn_stack_t *s);
 void pn_dcp_poll(pn_stack_t *s);

@@ -174,11 +174,18 @@ int pn_stack_handle_eth(pn_stack_t *s, const uint8_t *frame, size_t len)
     int dcp_mc = memcmp(dst, k_dcp_mc, 6) == 0;
     if (et == PN_ETHTYPE_PN && plen >= 2) {
         uint16_t fid = pn_rd_be16(payload);
-        if (fid == PN_FRAMEID_DCP_ID_REQ || fid == PN_FRAMEID_DCP_GETSET ||
-            fid == PN_FRAMEID_DCP_HELLO) {
+        if (fid == PN_FRAMEID_DCP_ID_REQ) {
             if (ours || dcp_mc) {
-                pn_dcp_on_frame(s, src, payload, plen);
+                pn_dcp_on_frame(s, dst, src, payload, plen);
             }
+        } else if (fid == PN_FRAMEID_DCP_GETSET) {
+            /* DCP Get/Set is strictly unicast to this station (A20261129-1). */
+            if (ours) {
+                pn_dcp_on_frame(s, dst, src, payload, plen);
+            }
+        } else if (fid == PN_FRAMEID_DCP_HELLO) {
+            /* Hello.Req from peers is ignored (Device originates Hello). */
+            return 0;
         } else if (ours) {
             pn_rt_on_frame(s, payload, plen);
         }
