@@ -750,8 +750,13 @@ static void send_set_rejected(pn_stack_t *s, const uint8_t src[6], uint32_t xid,
              0, resp, w.n);
 }
 
-void pn_dcp_on_frame(pn_stack_t *s, const uint8_t *src, const uint8_t *payload,
-                     size_t plen)
+static int dcp_dst_is_ours(const pn_stack_t *s, const uint8_t *dst)
+{
+    return s && dst && (dst[0] & 1) == 0 && memcmp(dst, s->cfg.mac, 6) == 0;
+}
+
+void pn_dcp_on_frame(pn_stack_t *s, const uint8_t *dst, const uint8_t *src,
+                     const uint8_t *payload, size_t plen)
 {
     uint16_t fid, dlen, delay;
     uint8_t sid, st;
@@ -766,7 +771,8 @@ void pn_dcp_on_frame(pn_stack_t *s, const uint8_t *src, const uint8_t *payload,
     }
 
     if (sid == PN_DCP_IDENTIFY &&
-        (fid == PN_FRAMEID_DCP_ID_REQ || fid == PN_FRAMEID_DCP_GETSET)) {
+        (fid == PN_FRAMEID_DCP_ID_REQ ||
+         (fid == PN_FRAMEID_DCP_GETSET && dcp_dst_is_ours(s, dst)))) {
         if (!ident_filters_match(s, blocks, dlen)) {
             return;
         }
@@ -774,7 +780,10 @@ void pn_dcp_on_frame(pn_stack_t *s, const uint8_t *src, const uint8_t *payload,
         return;
     }
 
-    if (sid == PN_DCP_GET) {
+    if (sid == PN_DCP_GET && fid == PN_FRAMEID_DCP_GETSET) {
+        if (!dcp_dst_is_ours(s, dst)) {
+            return;
+        }
         /* Selectors are 2-byte pairs. A trailing odd byte is not a pair. */
         uint8_t b[512];
         wr_t w = {b, sizeof(b), 0};
@@ -792,7 +801,10 @@ void pn_dcp_on_frame(pn_stack_t *s, const uint8_t *src, const uint8_t *payload,
         return;
     }
 
-    if (sid == PN_DCP_SET) {
+    if (sid == PN_DCP_SET && fid == PN_FRAMEID_DCP_GETSET) {
+        if (!dcp_dst_is_ours(s, dst)) {
+            return;
+        }
         if (pn_dcp_verify_set(s, payload, plen) != 0) {
             LOG_WARN("pn_dcp",
                      "vendor integrity extension: unsigned/invalid DCP Set 거부");

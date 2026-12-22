@@ -1,4 +1,5 @@
 #include "logger.h"
+#include "pn_crypto.h"
 #include "pn_endian.h"
 #include "pn_internal.h"
 #include "pn_stack.h"
@@ -645,6 +646,41 @@ static size_t dcp_set_blocks_frame(uint8_t *out, const uint8_t *dst,
     memcpy(pay + 12, blocks, bn);
     return pn_eth_build(out, PN_FRAME_MAX, dst, src, PN_ETHTYPE_PN, pay,
                         12 + bn);
+}
+
+static size_t dcp_set_signed_frame(uint8_t *out, const uint8_t *dst,
+                                   const uint8_t *src, uint32_t xid,
+                                   const uint8_t *blocks, size_t bn,
+                                   const uint8_t *psk)
+{
+    uint8_t blk[PN_FRAME_MAX];
+    memcpy(blk, blocks, bn);
+    uint8_t pay[PN_FRAME_MAX];
+    pn_wr_be16(pay, PN_FRAMEID_DCP_GETSET);
+    pay[2] = PN_DCP_SET;
+    pay[3] = PN_DCP_REQ;
+    pn_wr_be32(pay + 4, xid);
+    pn_wr_be16(pay + 8, 0);
+    pn_wr_be16(pay + 10, (uint16_t)bn);
+    memcpy(pay + 12, blk, bn);
+    size_t plen = 12 + bn;
+
+    uint8_t mac[PN_HMAC_LEN];
+    pn_hmac_sha256(psk, PN_PSK_LEN, pay, plen, mac);
+
+    blk[bn++] = PN_DCP_OPT_SEC;
+    blk[bn++] = PN_DCP_SUB_SEC_HMAC;
+    pn_wr_be16(blk + bn, PN_HMAC_LEN);
+    bn += 2;
+    memcpy(blk + bn, mac, PN_HMAC_LEN);
+    bn += PN_HMAC_LEN;
+
+    pn_wr_be16(pay + 10, (uint16_t)bn);
+    memcpy(pay + 12, blk, bn);
+    plen = 12 + bn;
+
+    return pn_eth_build(out, PN_FRAME_MAX, dst, src, PN_ETHTYPE_PN, pay,
+                        plen);
 }
 
 /* Set.res Control/Response blocks. Returns the count, or -1 if the frame
@@ -2649,6 +2685,120 @@ static void test_dcp_get_requested_blocks(void)
     pn_stack_destroy(s);
 }
 
+static void test_a20261129_1_reject_multicast_get_set(void)
+{
+    uint8_t mc[6] = {0x01, 0x0E, 0xCF, 0x00, 0x00, 0x00};
+    uint8_t src[6] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55};
+    uint8_t frame[PN_FRAME_MAX];
+    size_t flen = 0;
+
+    /* --- Part 1: security_class 0 --- */
+    pn_stack_t *s = make_dcp_stack();
+    expect(s != NULL, "A20261129-1: make_dcp_stack sec0");
+    if (s) {
+        s->cfg.ip = 0xC0A80064u; /* 192.168.0.100 */
+
+        /* 1A: Multicast Set NameOfStation must be rejected without response */
+        tx_reset();
+        flen = dcp_set_name_frame(frame, mc, src, "evil-mc-name");
+        expect(pn_stack_handle_eth(s, frame, flen) == 0, "A20261129-1: mc set name handle");
+        expect(g_ntx == 0, "A20261129-1: multicast Set NameOfStation produces no response");
+        expect(strcmp(s->cfg.station_name, "sensor-line1") == 0,
+               "A20261129-1: multicast Set NameOfStation rejected (name unchanged)");
+
+        /* 1B: Multicast Set ResetToFactory must be rejected without response */
+        tx_reset();
+        uint8_t rst_blocks[16];
+        size_t rst_bn = append_set_block_qual(rst_blocks, 0, PN_DCP_OPT_CTRL,
+                                              PN_DCP_SUB_CTRL_RESET, 2u << 1, NULL, 0);
+        flen = dcp_set_blocks_frame(frame, mc, src, 0x9001, rst_blocks, rst_bn);
+        expect(pn_stack_handle_eth(s, frame, flen) == 0, "A20261129-1: mc reset handle");
+        expect(g_ntx == 0, "A20261129-1: multicast Set ResetToFactory produces no response");
+        expect(strcmp(s->cfg.station_name, "sensor-line1") == 0,
+               "A20261129-1: multicast ResetToFactory rejected (name unchanged)");
+        expect(s->cfg.ip == 0xC0A80064u,
+               "A20261129-1: multicast ResetToFactory rejected (ip unchanged)");
+
+        /* 1C: Multicast Get must produce no response */
+        tx_reset();
+        flen = dcp_get_frame(frame, mc, src);
+        expect(pn_stack_handle_eth(s, frame, flen) == 0, "A20261129-1: mc get handle");
+        expect(g_ntx == 0, "A20261129-1: multicast Get produces no response");
+
+        /* 1D: Unicast Set NameOfStation to device MAC is accepted as before */
+        tx_reset();
+        flen = dcp_set_name_frame(frame, s->cfg.mac, src, "good-unicast");
+        expect(pn_stack_handle_eth(s, frame, flen) == 0, "A20261129-1: unicast set name handle");
+        expect(g_ntx > 0 && tx_has_fid(PN_FRAMEID_DCP_GETSET),
+               "A20261129-1: unicast Set NameOfStation produces response");
+        expect(strcmp(s->cfg.station_name, "good-unicast") == 0,
+               "A20261129-1: unicast Set NameOfStation applied");
+
+        /* 1E: Unicast Get to device MAC produces response as before */
+        tx_reset();
+        flen = dcp_get_frame(frame, s->cfg.mac, src);
+        expect(pn_stack_handle_eth(s, frame, flen) == 0, "A20261129-1: unicast get handle");
+        expect(g_ntx > 0 && tx_has_fid(PN_FRAMEID_DCP_GETSET),
+               "A20261129-1: unicast Get produces response");
+
+        pn_stack_destroy(s);
+    }
+
+    /* --- Part 2: security_class 1 (with valid HMAC signature) --- */
+    pn_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    snprintf(cfg.iface, sizeof(cfg.iface), "mock");
+    snprintf(cfg.station_name, sizeof(cfg.station_name), "dev-b");
+    cfg.security_class = PN_VENDOR_INTEGRITY;
+    cfg.psk_set = 1;
+    memset(cfg.psk, 0x11, PN_PSK_LEN);
+    s = pn_stack_create(&cfg);
+    expect(s != NULL, "A20261129-1: make sec1 stack");
+    if (s) {
+        pn_eth_ops_t ops = {.send = capture_send, .recv = NULL, .ctx = NULL};
+        pn_stack_set_eth_ops(s, ops);
+        expect(pn_stack_start(s) == 0, "A20261129-1: sec1 stack start");
+        s->cfg.ip = 0xC0A80065u;
+
+        uint8_t name_blk[64];
+        size_t nlen = strlen("evil-sec1");
+        size_t nbn = append_set_block_qual(name_blk, 0, PN_DCP_OPT_DEV,
+                                           PN_DCP_SUB_DEV_NAME, 1, "evil-sec1", nlen);
+
+        /* 2A: Validly signed Set NameOfStation sent to multicast must be rejected */
+        tx_reset();
+        flen = dcp_set_signed_frame(frame, mc, src, 0x9002, name_blk, nbn, cfg.psk);
+        expect(pn_stack_handle_eth(s, frame, flen) == 0, "A20261129-1: sec1 mc set name handle");
+        expect(g_ntx == 0, "A20261129-1: sec1 signed multicast Set NameOfStation produces no response");
+        expect(strcmp(s->cfg.station_name, "dev-b") == 0,
+               "A20261129-1: sec1 signed multicast Set rejected (name unchanged)");
+
+        /* 2B: Validly signed ResetToFactory sent to multicast must be rejected */
+        tx_reset();
+        uint8_t rst_blocks[16];
+        size_t rst_bn = append_set_block_qual(rst_blocks, 0, PN_DCP_OPT_CTRL,
+                                              PN_DCP_SUB_CTRL_RESET, 2u << 1, NULL, 0);
+        flen = dcp_set_signed_frame(frame, mc, src, 0x9003, rst_blocks, rst_bn, cfg.psk);
+        expect(pn_stack_handle_eth(s, frame, flen) == 0, "A20261129-1: sec1 mc reset handle");
+        expect(g_ntx == 0, "A20261129-1: sec1 signed multicast ResetToFactory produces no response");
+        expect(strcmp(s->cfg.station_name, "dev-b") == 0,
+               "A20261129-1: sec1 signed multicast ResetToFactory rejected (name unchanged)");
+        expect(s->cfg.ip == 0xC0A80065u,
+               "A20261129-1: sec1 signed multicast ResetToFactory rejected (ip unchanged)");
+
+        /* 2C: Same signed Set NameOfStation to unicast device MAC is accepted */
+        tx_reset();
+        flen = dcp_set_signed_frame(frame, s->cfg.mac, src, 0x9004, name_blk, nbn, cfg.psk);
+        expect(pn_stack_handle_eth(s, frame, flen) == 0, "A20261129-1: sec1 unicast set name handle");
+        expect(g_ntx > 0 && tx_has_fid(PN_FRAMEID_DCP_GETSET),
+               "A20261129-1: sec1 signed unicast Set produces response");
+        expect(strcmp(s->cfg.station_name, "evil-sec1") == 0,
+               "A20261129-1: sec1 signed unicast Set applied");
+
+        pn_stack_destroy(s);
+    }
+}
+
 int main(void)
 {
     test_name_ok();
@@ -2672,6 +2822,7 @@ int main(void)
     test_t12_20_file_reset_deletes();
     test_t12_20_gateway_hook();
     test_t12_20_route_replace();
+    test_a20261129_1_reject_multicast_get_set();
     if (g_fail) {
         fprintf(stderr, "test_pn_dcp: FAILED\n");
         return 1;
