@@ -785,6 +785,84 @@ def test_client_response_wait_is_per_transaction(splits):
     assert [rc for _, rc, _ in reads] == [-110], reads
 
 
+# ---------------------------------------------------------------- 클라이언트 fail-fast·백오프 (인수인계 T3 1단계)
+# 응답 없는 PLC 상대로 한 사이클은 포인트 수와 관계없이 응답 대기 1회분이어야 하고 (fail-fast), 그 뒤에는 백오프
+# (100 ms → 최대 2 s) 동안 요청하지 않아야 한다. SLMP 의 응답 대기는 max(timeout_ms, 감시 타이머×250+1000) 이다
+# (A20261012-1, #303 — 감시 타이머보다 먼저 포기하면 PLC 의 이상 응답을 잃는다). 큐 25 를 이 기준으로 닫았다
+# (담당자 결정 2026-12-22, docs/reports/audits/20261222-t3-review.md). Modbus 쪽은 test_modbus_oracle.py 의 같은 테스트.
+class SilentPlc:
+    """접속은 받고 요청은 읽지만 응답하지 않는 PLC. 요청 도착 시각을 기록한다."""
+
+    def __init__(self):
+        self.port = free_port()
+        self.times = []
+        self._conns = []
+        self._srv = socket.socket()
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", self.port))
+        self._srv.listen(8)
+        threading.Thread(target=self._accept_loop, daemon=True).start()
+
+    def _accept_loop(self):
+        while True:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                return
+            self._conns.append(conn)
+            threading.Thread(target=self._drain, args=(conn,), daemon=True).start()
+
+    def _drain(self, conn):
+        while True:
+            try:
+                data = conn.recv(4096)
+            except OSError:
+                return
+            if not data:
+                return
+            self.times.append(time.monotonic())
+
+    def close(self):
+        self._srv.close()
+        for c in self._conns:
+            try:
+                c.close()
+            except OSError:
+                pass
+
+
+def test_client_cycle_fails_fast_and_backs_off(tmp_path):
+    """포인트 5개 (access write = PLC 에서 읽는 포인트), timeout_ms 300, 감시 타이머 1 → 응답 대기 1250 ms.
+
+    (a) 첫 사이클 ≤ 2000 ms (대기 1회분 + 여유). fail-fast 가 없으면 5 × 1250 ms.
+    (b) 바로 다음 사이클은 백오프 중이라 요청 없이 ≤ 100 ms.
+    (c) 6 s 루프의 최대 사이클 ≤ 2000 ms, PLC 가 받은 요청 간격 중 최대가 1500 ms 이상 (대기 + 백오프 증가).
+        백오프가 없으면 간격은 대기 1회분 (~1260 ms) 을 넘지 않는다.
+    """
+    plc = SilentPlc()
+    points = [{"name": f"p{i}", "access": "write", "data_type": "uint16",
+               "address": {"slmp": {"device_code": "D", "start": i}}} for i in range(5)]
+    cfg = {"protocol": "slmp", "device": {"name": "oracle", "role": "client"}, "cycle_ms": 10,
+           "protocol_params": {"role": "client", "plc_ip": "127.0.0.1", "port": plc.port, "timeout_ms": 300,
+                               "monitoring_timer": 1},
+           "points": points}
+    path = tmp_path / "slmp_t3.json"
+    path.write_text(json.dumps(cfg))
+    app = AppPipe(path)
+    try:
+        assert app.opened == ["OPEN", "0"], app.opened
+        polls = [app.cmd("POLL") for _ in range(2)]
+        loop = app.cmd("LOOP 6000 10")
+    finally:
+        app.close()
+        plc.close()
+    gaps = [round((b - a) * 1000) for a, b in zip(plc.times, plc.times[1:])]
+    assert float(polls[0][2]) <= 2000, f"(a) 첫 사이클 ms: {polls}"
+    assert float(polls[1][2]) <= 100, f"(b) 백오프 중 사이클 ms: {polls}"
+    assert float(loop[2]) <= 2000, f"(c) 루프 최대 사이클 ms: {loop}"
+    assert gaps and max(gaps) >= 1500, f"(c) 요청 간격 ms: {gaps}"
+
+
 # ---------------------------------------------------------------- 예제 config: 포인트 주소 겹침
 # 한 워드 디바이스(D 등)에서 두 포인트의 워드 범위가 겹치면 한쪽 쓰기가 다른 쪽 값을 덮는다.
 # 워드 수: 문자열은 MELSEC 관례 워드당 2문자, 32비트 2워드, 64비트 4워드, 그 밖 1워드 (quantity 가 있으면 그 값).
