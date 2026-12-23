@@ -333,10 +333,106 @@ static void test_tls_idle_budget(void)
     eip_stack_destroy(s);
 }
 
+static void test_tls_closed_before_handshake(void)
+{
+    int tcp_port = reserve_port();
+    int udp_port = reserve_port();
+    int sec_port = reserve_port();
+    if (tcp_port <= 0 || udp_port <= 0 || sec_port <= 0) {
+        expect(0, "reserve tls ports closed test");
+        return;
+    }
+    memset(g_psk, 0x11, sizeof(g_psk));
+    eip_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.role = EIP_ROLE_ADAPTER;
+    snprintf(cfg.bind_ip, sizeof(cfg.bind_ip), "0.0.0.0");
+    cfg.tcp_port = tcp_port;
+    cfg.udp_io_port = udp_port;
+    cfg.secure_tcp_port = sec_port;
+    cfg.security_class = EIP_SECURITY_CLASS_2;
+    memcpy(cfg.psk, g_psk, EIP_PSK_LEN);
+    cfg.psk_set = 1;
+    cfg.input_size = 8;
+    cfg.output_size = 8;
+    cfg.max_conn_per_ip = 4;
+    cfg.idle_timeout_ms = 10000;
+    eip_stack_t *s = eip_stack_create(&cfg);
+    expect(s != NULL, "create eip tls adapter (closed test)");
+    if (!s || eip_stack_start(s) != 0) {
+        expect(0, "start eip tls adapter (closed test)");
+        if (s) {
+            eip_stack_destroy(s);
+        }
+        return;
+    }
+
+    int fds[4];
+    for (int i = 0; i < 4; i++) {
+        fds[i] = tcp_connect_from("127.0.0.2", "127.0.0.1", sec_port);
+        expect(fds[i] >= 0, "connect tcp before close");
+    }
+    /* Let the stack accept the 4 connections */
+    for (int i = 0; i < 20; i++) {
+        eip_stack_poll(s);
+        usleep(1000);
+    }
+    /* Close the 4 connections from client before handshake */
+    for (int i = 0; i < 4; i++) {
+        if (fds[i] >= 0) {
+            close(fds[i]);
+        }
+    }
+    /* Poll stack for 1 second */
+    for (int i = 0; i < 1000; i++) {
+        eip_stack_poll(s);
+        usleep(1000);
+    }
+
+    /* Same IP (127.0.0.2) now connects and completes TLS-PSK handshake */
+    SSL_CTX *ctx = client_ctx();
+    expect(ctx != NULL, "client_ctx");
+
+    int active_fd = tcp_connect_from("127.0.0.2", "127.0.0.1", sec_port);
+    expect(active_fd >= 0, "connect active tls from same IP");
+    if (active_fd >= 0 && ctx != NULL) {
+        set_nonblock(active_fd);
+        SSL *ssl = SSL_new(ctx);
+        expect(ssl != NULL, "ssl new");
+        if (ssl) {
+            SSL_set_fd(ssl, active_fd);
+            int hs_ok = 0;
+            for (int i = 0; i < 3000; i++) {
+                int rc = SSL_connect(ssl);
+                if (rc == 1) {
+                    hs_ok = 1;
+                    break;
+                }
+                int err = SSL_get_error(ssl, rc);
+                if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
+                    break;
+                }
+                eip_stack_poll(s);
+                usleep(1000);
+            }
+            expect(hs_ok, "TLS handshake after 4 closed connections immediately succeeded");
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+        }
+        close(active_fd);
+    }
+
+    if (ctx) {
+        SSL_CTX_free(ctx);
+    }
+    eip_stack_destroy(s);
+}
+
 int main(void)
 {
     test_tcp_idle_budget();
     test_tls_idle_budget();
+    test_tls_closed_before_handshake();
     if (g_fail) {
         fprintf(stderr, "test_eip_t_a20261129_2 FAILED\n");
         return 1;

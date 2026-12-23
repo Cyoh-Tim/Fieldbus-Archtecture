@@ -553,7 +553,7 @@ static int tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
     if (!c->hs_done) {
         uint8_t peek = 0;
         ssize_t pr = recv(c->fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
-        if (pr <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        if (pr < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             return 0;
         }
         if (tls_handshake(s, c) != 0 || !c->hs_done) {
