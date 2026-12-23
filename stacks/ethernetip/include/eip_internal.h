@@ -115,6 +115,7 @@ struct eip_stack {
     uint16_t rr_reply_t2o_port;
 
     eip_tcp_client_t clients[EIP_TCP_CLIENTS_MAX];
+    int tcp_poll_cursor;
     eip_class1_conn_t class1[EIP_CLASS1_CONN_MAX];
 
     eip_assembly_t assemblies[EIP_ASSEMBLY_INSTANCES_MAX];
@@ -132,6 +133,7 @@ struct eip_stack {
     SSL_CTX *tls_ctx;
     int tls_listen_fd;
     eip_tls_client_t tls_clients[EIP_TLS_CLIENTS_MAX];
+    int tls_poll_cursor;
 
     uint16_t config_consistency;
     uint8_t device_state; /* Identity state */

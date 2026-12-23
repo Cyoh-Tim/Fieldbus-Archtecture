@@ -547,12 +547,19 @@ static int tls_handshake(eip_stack_t *s, eip_tls_client_t *c)
     return -1;
 }
 
-static void tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
+static int tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
 {
+    int did_work = 0;
     if (!c->hs_done) {
-        if (tls_handshake(s, c) != 0 || !c->hs_done) {
-            return;
+        uint8_t peek = 0;
+        ssize_t pr = recv(c->fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (pr <= 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return 0;
         }
+        if (tls_handshake(s, c) != 0 || !c->hs_done) {
+            return (pr > 0);
+        }
+        did_work = 1;
     }
     uint8_t tmp[2048];
     while (budget-- > 0) {
@@ -565,6 +572,7 @@ static void tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
             tls_drop(s, c);
             break;
         }
+        did_work = 1;
         c->last_rx_ns = eip_now_ns();
         if (c->rx_len + (size_t)n > sizeof(c->rx)) {
             tls_drop(s, c);
@@ -589,7 +597,7 @@ static void tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
             pthread_mutex_unlock(&s->lock);
             if (rc == -ECONNRESET) {
                 tls_drop(s, c);
-                return;
+                return 1;
             }
             if (rc == 0 && resp_len > 0) {
                 int w = SSL_write(c->ssl, resp, (int)resp_len);
@@ -598,7 +606,7 @@ static void tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
                     if (err != SSL_ERROR_WANT_READ &&
                         err != SSL_ERROR_WANT_WRITE) {
                         tls_drop(s, c);
-                        return;
+                        return 1;
                     }
                 }
             }
@@ -606,6 +614,7 @@ static void tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
             c->rx_len -= need;
         }
     }
+    return did_work;
 }
 
 void eip_sec_tls_poll(eip_stack_t *s)
@@ -615,11 +624,21 @@ void eip_sec_tls_poll(eip_stack_t *s)
     }
     int budget = EIP_POLL_TLS_BUDGET;
     tls_accept(s, budget);
-    for (int i = 0; i < EIP_TLS_CLIENTS_MAX; i++) {
-        if (s->tls_clients[i].active && budget > 0) {
-            tls_service(s, &s->tls_clients[i], budget);
-            budget--;
+    int start = s->tls_poll_cursor;
+    int last_serviced = -1;
+    for (int step = 0; step < EIP_TLS_CLIENTS_MAX && budget > 0; step++) {
+        int i = (start + step) % EIP_TLS_CLIENTS_MAX;
+        if (s->tls_clients[i].active) {
+            if (tls_service(s, &s->tls_clients[i], budget)) {
+                budget--;
+                last_serviced = i;
+            }
         }
+    }
+    if (last_serviced >= 0) {
+        s->tls_poll_cursor = (last_serviced + 1) % EIP_TLS_CLIENTS_MAX;
+    } else {
+        s->tls_poll_cursor = (start + 1) % EIP_TLS_CLIENTS_MAX;
     }
     uint64_t now = eip_now_ns();
     uint64_t idle_ns = (uint64_t)s->cfg.idle_timeout_ms * 1000000ull;
