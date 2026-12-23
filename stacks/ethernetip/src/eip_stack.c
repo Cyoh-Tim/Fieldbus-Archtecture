@@ -689,8 +689,9 @@ void eip_tcp_client_drop(eip_stack_t *s, eip_tcp_client_t *c)
     c->last_rx_ns = 0;
 }
 
-static void service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
+static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
 {
+    int did_work = 0;
     uint8_t tmp[2048];
     uint32_t owner = tcp_client_owner(s, c);
     for (;;) {
@@ -701,6 +702,7 @@ static void service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
             }
             break;
         }
+        did_work = 1;
         if (c->rx_len + (size_t)n > sizeof(c->rx)) {
             eip_tcp_client_drop(s, c);
             break;
@@ -720,7 +722,7 @@ static void service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
                          "encapsulation length %u exceeds %u — closing TCP",
                          length, (unsigned)EIP_ENCAP_LEN_MAX);
                 eip_tcp_client_drop(s, c);
-                return;
+                return 1;
             }
             if (c->rx_len < need) {
                 break;
@@ -744,7 +746,7 @@ static void service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
             pthread_mutex_unlock(&s->lock);
             if (rc == -ECONNRESET) {
                 eip_tcp_client_drop(s, c);
-                return;
+                return 1;
             }
             if (resp_len > 0 && rc == 0) {
                 if (s->tops_set && s->tops.tcp_send) {
@@ -753,7 +755,7 @@ static void service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
                     ssize_t w = send(c->fd, resp, resp_len, MSG_NOSIGNAL);
                     if (w < 0 && (errno == EPIPE || errno == ECONNRESET)) {
                         eip_tcp_client_drop(s, c);
-                        return;
+                        return 1;
                     }
                 }
             }
@@ -761,6 +763,7 @@ static void service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
             c->rx_len -= need;
         }
     }
+    return did_work;
 }
 
 static int udp_discovery_cmd(uint16_t cmd)
@@ -904,11 +907,21 @@ void eip_stack_poll(eip_stack_t *s)
     } else if (s->cfg.role == EIP_ROLE_ADAPTER) {
         accept_clients(s, EIP_POLL_TCP_BUDGET);
         int tcp_left = EIP_POLL_TCP_BUDGET;
-        for (int i = 0; i < EIP_TCP_CLIENTS_MAX; i++) {
-            if (s->clients[i].active && tcp_left > 0) {
-                service_tcp_client(s, &s->clients[i]);
-                tcp_left--;
+        int start = s->tcp_poll_cursor;
+        int last_serviced = -1;
+        for (int step = 0; step < EIP_TCP_CLIENTS_MAX && tcp_left > 0; step++) {
+            int i = (start + step) % EIP_TCP_CLIENTS_MAX;
+            if (s->clients[i].active) {
+                if (service_tcp_client(s, &s->clients[i])) {
+                    tcp_left--;
+                    last_serviced = i;
+                }
             }
+        }
+        if (last_serviced >= 0) {
+            s->tcp_poll_cursor = (last_serviced + 1) % EIP_TCP_CLIENTS_MAX;
+        } else {
+            s->tcp_poll_cursor = (start + 1) % EIP_TCP_CLIENTS_MAX;
         }
         uint64_t now = eip_now_ns();
         uint64_t idle_ns = (uint64_t)s->cfg.idle_timeout_ms * 1000000ull;
