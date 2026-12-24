@@ -236,10 +236,34 @@ static int parse_uuid_any(uint16_t type, const uint8_t *body, uint16_t blen,
     return 0;
 }
 
+static int pn_rpc_src_ip_valid(const pn_stack_t *s, uint32_t ip)
+{
+    if (ip == 0) {
+        return 0;
+    }
+    if ((ip >> 24) >= 224) {
+        return 0;
+    }
+    if (s && s->cfg.netmask != 0 && s->cfg.netmask != 0xFFFFFFFF) {
+        if ((ip & s->cfg.netmask) == (s->cfg.ip & s->cfg.netmask)) {
+            if ((ip & ~s->cfg.netmask) == ~s->cfg.netmask) {
+                return 0;
+            }
+            if ((ip & ~s->cfg.netmask) == 0) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 static int ar_owner_ok(const pn_stack_t *s, uint32_t src_ip)
 {
-    if (s->ar.owner_ip == 0 || src_ip == 0) {
+    if (s->rpc_mock_mode) {
         return 1;
+    }
+    if (s->ar.owner_ip == 0 || src_ip == 0) {
+        return 0;
     }
     return s->ar.owner_ip == src_ip;
 }
@@ -252,6 +276,9 @@ typedef struct {
 static int ar_same_controller(const pn_stack_t *s, uint32_t src_ip,
                               const connect_ident_t *id)
 {
+    if (s->rpc_mock_mode) {
+        return 1;
+    }
     if (src_ip != 0 && s->ar.owner_ip == src_ip) {
         return 1;
     }
@@ -1623,6 +1650,11 @@ int pn_rpc_handle(pn_stack_t *s, const uint8_t *pdu, size_t len, uint8_t *resp,
     size_t so = 0;
 
     if (op == OP_CONNECT) {
+        if (!s->rpc_mock_mode && !pn_rpc_src_ip_valid(s, src_ip)) {
+            LOG_WARN("pn_rpc", "Connect rejected: invalid sender IP 0x%08x",
+                     src_ip);
+            return -EPERM;
+        }
         size_t blen = 0;
         const uint8_t *blocks = ndr_blocks(stub, slen, &blen, be);
         if (!blocks) {
@@ -1906,10 +1938,18 @@ void pn_rpc_poll(pn_stack_t *s)
     }
     uint8_t buf[2048];
     struct sockaddr_in src;
+    memset(&src, 0, sizeof(src));
     socklen_t sl = sizeof(src);
     ssize_t n = recvfrom(s->fd_rpc, buf, sizeof(buf), MSG_DONTWAIT,
                          (struct sockaddr *)&src, &sl);
     if (n <= 0) {
+        flush_pending_rpc(s);
+        return;
+    }
+    uint32_t src_ip = ntohl(src.sin_addr.s_addr);
+    if (!pn_rpc_src_ip_valid(s, src_ip)) {
+        LOG_WARN("pn_rpc", "RPC datagram dropped: invalid source IP 0x%08x",
+                 src_ip);
         flush_pending_rpc(s);
         return;
     }
@@ -1918,7 +1958,7 @@ void pn_rpc_poll(pn_stack_t *s)
     uint8_t resp[2048];
     size_t rlen = 0;
     if (pn_rpc_handle(s, buf, (size_t)n, resp, sizeof(resp), &rlen,
-                      ntohl(src.sin_addr.s_addr)) == 0 &&
+                      src_ip) == 0 &&
         rlen > 0) {
         sendto(s->fd_rpc, resp, rlen, 0, (struct sockaddr *)&src, sl);
     }

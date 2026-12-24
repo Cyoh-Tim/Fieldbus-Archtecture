@@ -166,6 +166,7 @@ struct pn_stack {
     int ifindex;
     pn_eth_ops_t eth_ops;
     int use_eth_ops;
+    int rpc_mock_mode;
 
     pn_ar_t ar;
     uint8_t input_image[PN_IO_MAX];
