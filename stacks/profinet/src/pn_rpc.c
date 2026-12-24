@@ -244,7 +244,7 @@ static int pn_rpc_src_ip_valid(const pn_stack_t *s, uint32_t ip)
     if ((ip >> 24) >= 224) {
         return 0;
     }
-    if (s && s->cfg.netmask != 0 && s->cfg.netmask != 0xFFFFFFFF) {
+    if (s && s->cfg.netmask != 0 && s->cfg.netmask < 0xFFFFFFFE) {
         if ((ip & s->cfg.netmask) == (s->cfg.ip & s->cfg.netmask)) {
             if ((ip & ~s->cfg.netmask) == ~s->cfg.netmask) {
                 return 0;
@@ -276,9 +276,6 @@ typedef struct {
 static int ar_same_controller(const pn_stack_t *s, uint32_t src_ip,
                               const connect_ident_t *id)
 {
-    if (s->rpc_mock_mode) {
-        return 1;
-    }
     if (src_ip != 0 && s->ar.owner_ip == src_ip) {
         return 1;
     }

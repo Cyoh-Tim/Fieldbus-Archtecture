@@ -357,12 +357,53 @@ static void test_mock_handle_rpc(void)
     pn_stack_destroy(s);
 }
 
+/*
+ * Test 5: /31 subnet (RFC 3021) controller must be accepted.
+ * In a /31 subnet, host bits 0 and 1 are both valid host addresses.
+ */
+static void test_rfc3021_31_subnet(void)
+{
+    pn_stack_t *s = make_stack();
+    expect(s != NULL, "make_stack");
+
+    s->cfg.ip = 0xC0A80032; /* 192.168.0.50 */
+    s->cfg.netmask = 0xFFFFFFFE; /* /31 */
+
+    uint8_t pdu[512];
+    uint8_t resp[1024];
+    size_t rlen = 0;
+    size_t conn_len = build_connect(pdu);
+
+    /* Controller 192.168.0.51 (host bit 1) must be accepted */
+    int rc = pn_rpc_handle(s, pdu, conn_len, resp, sizeof(resp), &rlen, 0xC0A80033);
+    expect(rc == 0, "connect from 192.168.0.51 on /31 must be accepted");
+    expect(pn_stack_ar_up(s) == 1, "ar up from /31 controller");
+
+    /* Release */
+    uint8_t rel_pdu[512];
+    size_t rel_len = build_release(rel_pdu);
+    rlen = 0;
+    rc = pn_rpc_handle(s, rel_pdu, rel_len, resp, sizeof(resp), &rlen, 0xC0A80033);
+    expect(rc == 0, "release from 192.168.0.51 on /31 ok");
+    expect(pn_stack_ar_up(s) == 0, "ar down after release");
+
+    /* Also test device as .51 and controller as .50 */
+    s->cfg.ip = 0xC0A80033; /* 192.168.0.51 */
+    rlen = 0;
+    rc = pn_rpc_handle(s, pdu, conn_len, resp, sizeof(resp), &rlen, 0xC0A80032);
+    expect(rc == 0, "connect from 192.168.0.50 on /31 must be accepted");
+    expect(pn_stack_ar_up(s) == 1, "ar up from /31 controller .50");
+
+    pn_stack_destroy(s);
+}
+
 int main(void)
 {
     test_direct_rpc_source_ip_zero();
     test_poll_connect_source_ip_zero();
     test_poll_hijack_source_ip_zero();
     test_mock_handle_rpc();
+    test_rfc3021_31_subnet();
 
     if (g_fail) {
         return 1;
@@ -370,3 +411,4 @@ int main(void)
     printf("PASS: test_pn_t_a20261129_3\n");
     return 0;
 }
+
