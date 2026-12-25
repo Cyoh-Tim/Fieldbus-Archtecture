@@ -275,7 +275,7 @@ int pn_dcp_name_ok(const uint8_t *name, size_t n);
 
 void pn_lldp_send(pn_stack_t *s);
 
-void pn_rt_on_frame(pn_stack_t *s, const uint8_t *payload, size_t plen);
+void pn_rt_on_frame(pn_stack_t *s, const uint8_t *src, const uint8_t *payload, size_t plen);
 void pn_rt_send_if_due(pn_stack_t *s);
 /* RTC1 TX is always one 802.1Q tag, so the minimum C_SDU is 36
  * (18 + FrameID(2) + 36 + APDU(4) = 60 without FCS). The untagged

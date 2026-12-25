@@ -187,7 +187,7 @@ int pn_stack_handle_eth(pn_stack_t *s, const uint8_t *frame, size_t len)
             /* Hello.Req from peers is ignored (Device originates Hello). */
             return 0;
         } else if (ours) {
-            pn_rt_on_frame(s, payload, plen);
+            pn_rt_on_frame(s, src, payload, plen);
         }
         return 0;
     }
