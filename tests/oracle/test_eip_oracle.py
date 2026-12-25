@@ -1547,8 +1547,6 @@ def test_numeric_point_without_length_read_from_scanner(tmp_path):
     assert got == (0, 300), got
 
 
-@known_defect("A20261025-5", "Originator 의 TCP connect 에 타임아웃이 없어, SYN 에 답하지 않는 대상(전원 꺼짐·필터)이면 "
-              "fb_open 이 커널 SYN 재시도(~127 s) 동안 막힌다. EIPScanner 는 non-blocking connect + 타임아웃, pycomm3 는 5 s")
 def test_originator_connect_has_timeout(tmp_path):
     # accept 하지 않는 listen(0) 소켓에 연결 하나를 채우면 다음 SYN 은 버려진다 (응답 없는 대상).
     srv = socket.socket()
