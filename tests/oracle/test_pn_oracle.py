@@ -1734,8 +1734,6 @@ A1115_BAD_FRAME = [
 ]
 
 
-@known_defect("A20261115-2", "O→T RTC1 의 송신 MAC·TransferStatus·길이를 보지 않는다. 다른 스테이션의 프레임이나 길이가 틀린 "
-              "프레임도 출력 이미지에 쓰고 data-hold 를 리로드한다. p-net pf_cpm_c_data_ind frame_structure")
 @pytest.mark.parametrize("kw,desc", A1115_BAD_FRAME, ids=[d for _, d in A1115_BAD_FRAME])
 def test_oto_bad_frame_structure_not_applied(pn_app, kw, desc):
     app, dev_mac = a1115_app_after_good_frame(pn_app)

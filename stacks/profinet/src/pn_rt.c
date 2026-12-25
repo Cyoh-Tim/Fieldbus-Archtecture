@@ -246,7 +246,7 @@ static int rt_cycle_new(pn_ar_t *ar, uint16_t cycle)
     return 1;
 }
 
-void pn_rt_on_frame(pn_stack_t *s, const uint8_t *payload, size_t plen)
+void pn_rt_on_frame(pn_stack_t *s, const uint8_t *src, const uint8_t *payload, size_t plen)
 {
     if (!s->ar.established || plen < 6) {
         return;
@@ -259,13 +259,19 @@ void pn_rt_on_frame(pn_stack_t *s, const uint8_t *payload, size_t plen)
     if (fid != s->ar.out_frame_id) {
         return;
     }
+    if (!src || memcmp(src, s->ar.initiator_mac, 6) != 0) {
+        return;
+    }
     if (s->ar.have_out_layout && s->ar.out_csdu_len > 0) {
+        if (plen < 2u + (size_t)s->ar.out_csdu_len + 4u) {
+            return;
+        }
         const uint8_t *csdu = payload + 2;
-        size_t avail = plen - 2;
-        const uint8_t *apdu = payload + plen - 4;
-        if (avail >= (size_t)s->ar.out_csdu_len + 4u) {
-            avail = s->ar.out_csdu_len;
-            apdu = csdu + s->ar.out_csdu_len;
+        size_t avail = s->ar.out_csdu_len;
+        const uint8_t *apdu = csdu + s->ar.out_csdu_len;
+        uint8_t ts = apdu[3];
+        if (ts != 0) {
+            return;
         }
         uint16_t cycle = pn_rd_be16(apdu);
         uint8_t ds = apdu[2];
@@ -284,6 +290,10 @@ void pn_rt_on_frame(pn_stack_t *s, const uint8_t *payload, size_t plen)
         return;
     }
     /* No IODataObject list: [FrameID][data][IOPS][CycleCounter][DataStatus][TransferStatus]. */
+    if (s->ar.out_csdu_len > 0 &&
+        plen < 2u + (size_t)s->ar.out_csdu_len + 4u) {
+        return;
+    }
     size_t data_len = s->ar.out_data_len;
     if (data_len > s->cfg.output_len) {
         data_len = s->cfg.output_len;
@@ -295,6 +305,10 @@ void pn_rt_on_frame(pn_stack_t *s, const uint8_t *payload, size_t plen)
     if (s->ar.out_csdu_len > 0 &&
         plen >= 2u + (size_t)s->ar.out_csdu_len + 4u) {
         apdu = payload + 2u + (size_t)s->ar.out_csdu_len;
+    }
+    uint8_t ts = apdu[3];
+    if (ts != 0) {
+        return;
     }
     uint16_t cycle = pn_rd_be16(apdu);
     uint8_t ds = apdu[2];
