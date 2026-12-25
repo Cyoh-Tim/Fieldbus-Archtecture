@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/ip.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -355,6 +356,53 @@ static int bind_tcp_listen(eip_stack_t *s)
 
 #define EIP_RECONNECT_BACKOFF_MIN_MS 100
 #define EIP_RECONNECT_BACKOFF_MAX_MS 2000
+#define EIP_ORIGINATOR_CONNECT_TIMEOUT_MS 2000
+
+/* Non-blocking connect has finished when the fd is writable and SO_ERROR is 0. */
+static int wait_connect(int fd, int to_ms)
+{
+    struct pollfd pfd;
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.fd = fd;
+    pfd.events = POLLOUT;
+    uint64_t start = eip_now_ns();
+    uint64_t budget_ns = (uint64_t)to_ms * 1000000ull;
+    for (;;) {
+        uint64_t now = eip_now_ns();
+        int left_ms = 0;
+        if (now < start + budget_ns) {
+            uint64_t rem_ms = (start + budget_ns - now) / 1000000ull;
+            if (rem_ms == 0) {
+                rem_ms = 1;
+            }
+            left_ms = rem_ms > 0x7fffffff ? 0x7fffffff : (int)rem_ms;
+        } else {
+            return -ETIMEDOUT;
+        }
+        int rc = poll(&pfd, 1, left_ms);
+        if (rc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -errno;
+        }
+        if (rc == 0) {
+            return -ETIMEDOUT;
+        }
+        int soerr = 0;
+        socklen_t sl = sizeof(soerr);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) < 0) {
+            return -errno;
+        }
+        if (soerr != 0) {
+            return -soerr;
+        }
+        if (pfd.revents & POLLOUT) {
+            return 0;
+        }
+        return -EIO;
+    }
+}
 
 static int connect_originator(eip_stack_t *s)
 {
@@ -373,12 +421,28 @@ static int connect_originator(eip_stack_t *s)
         close(fd);
         return -EINVAL;
     }
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    if (set_nonblock(fd) != 0) {
         int e = errno;
         close(fd);
         return -e;
     }
-    set_nonblock(fd);
+    int rc;
+    do {
+        rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    } while (rc != 0 && errno == EINTR);
+    if (rc != 0 && errno != EINPROGRESS && errno != EALREADY &&
+        errno != EISCONN) {
+        int e = errno;
+        close(fd);
+        return -e;
+    }
+    if (rc != 0 && errno != EISCONN) {
+        int w = wait_connect(fd, EIP_ORIGINATOR_CONNECT_TIMEOUT_MS);
+        if (w != 0) {
+            close(fd);
+            return w;
+        }
+    }
     s->originator_fd = fd;
     eip_stack_apply_qos(s);
 
