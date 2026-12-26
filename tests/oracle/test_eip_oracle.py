@@ -1412,8 +1412,6 @@ def test_peer_close_does_not_kill_adapter(eip_dut):
     s.close()
 
 
-@known_defect("A20261028-1", "nonblocking TCP 소켓의 짧은 send·EAGAIN 을 성공으로 보고 남은 바이트를 버린다. "
-              "송신 버퍼가 차면 응답이 빠지고 잘린 프레임이 스트림에 들어가 스캐너가 프레임 경계를 잃는다")
 def test_slow_reader_gets_every_reply_intact(eip_dut):
     """스캐너가 잠시 읽지 않아 어댑터 송신 버퍼가 차도, 응답을 하나도 빼거나 자르지 않고 순서대로 보낸다.
 

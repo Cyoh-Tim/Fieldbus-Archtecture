@@ -67,6 +67,9 @@ typedef struct {
     uint64_t last_rx_ns;
     uint8_t rx[EIP_TCP_RX_MAX];
     size_t rx_len;
+    uint8_t tx[EIP_TCP_BUF_MAX];
+    size_t tx_len;
+    size_t tx_off;
 } eip_tcp_client_t;
 
 typedef struct {
@@ -78,6 +81,9 @@ typedef struct {
     uint64_t last_rx_ns;
     uint8_t rx[EIP_TCP_BUF_MAX];
     size_t rx_len;
+    uint8_t tx[EIP_TCP_BUF_MAX];
+    size_t tx_len;
+    size_t tx_off;
 } eip_tls_client_t;
 
 typedef struct {
