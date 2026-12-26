@@ -392,7 +392,7 @@ int eip_stack_explicit_set(eip_stack_t *s, uint16_t class_id, uint16_t instance,
                        attribute, 1) != 0) {
         return -EINVAL;
     }
-    uint8_t cip[2 + EIP_PATH_MAX + EIP_EXPLICIT_DATA_MAX];
+    uint8_t cip[2 + EIP_PATH_MAX + EIP_ASSEMBLY_SIZE_MAX];
     size_t cip_len = 0;
     cip[cip_len++] = CIP_SVC_SET_ATTR_SINGLE;
     cip[cip_len++] = (uint8_t)((path_used + 1) / 2);
