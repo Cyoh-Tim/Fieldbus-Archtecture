@@ -657,6 +657,8 @@ void eip_stack_stop(eip_stack_t *s)
         s->clients[i].active = 0;
         s->clients[i].fd = -1;
         s->clients[i].rx_len = 0;
+        s->clients[i].tx_len = 0;
+        s->clients[i].tx_off = 0;
         s->clients[i].session = 0;
         s->clients[i].peer_ip = 0;
         s->clients[i].last_rx_ns = 0;
@@ -748,34 +750,92 @@ void eip_tcp_client_drop(eip_stack_t *s, eip_tcp_client_t *c)
     }
     c->active = 0;
     c->rx_len = 0;
+    c->tx_len = 0;
+    c->tx_off = 0;
     c->session = 0;
     c->peer_ip = 0;
     c->last_rx_ns = 0;
 }
 
+/* Push a queued TCP tail. EAGAIN leaves the remainder in place for the next poll. */
+static int flush_tcp_tx(eip_tcp_client_t *c)
+{
+    while (c->tx_off < c->tx_len) {
+        ssize_t n = send(c->fd, c->tx + c->tx_off, c->tx_len - c->tx_off,
+                         MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return 0;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        c->tx_off += (size_t)n;
+    }
+    c->tx_len = 0;
+    c->tx_off = 0;
+    return 0;
+}
+
+/* Send one TCP response. A short write keeps the unsent tail in c->tx.
+ * Caller must not queue another response until flush_tcp_tx clears it. */
+static int send_tcp_response(eip_tcp_client_t *c, const uint8_t *buf, size_t len)
+{
+    size_t off = 0;
+    if (c->tx_len != 0 || len == 0 || len > EIP_TCP_BUF_MAX) {
+        return -1;
+    }
+    while (off < len) {
+        ssize_t n = send(c->fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    if (off < len) {
+        size_t left = len - off;
+        memcpy(c->tx, buf + off, left);
+        c->tx_len = left;
+        c->tx_off = 0;
+    }
+    return 0;
+}
+
 static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
 {
     int did_work = 0;
-    uint8_t tmp[2048];
     uint32_t owner = tcp_client_owner(s, c);
-    for (;;) {
-        ssize_t n = recv(c->fd, tmp, sizeof(tmp), 0);
-        if (n <= 0) {
-            if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                eip_tcp_client_drop(s, c);
-            }
-            break;
-        }
-        did_work = 1;
-        if (c->rx_len + (size_t)n > sizeof(c->rx)) {
-            eip_tcp_client_drop(s, c);
-            break;
-        }
-        memcpy(c->rx + c->rx_len, tmp, (size_t)n);
-        c->rx_len += (size_t)n;
-        c->last_rx_ns = eip_now_ns();
 
-        while (c->rx_len >= EIP_ENCAP_HDR_SIZE) {
+    if (c->tx_len > 0) {
+        size_t prev_off = c->tx_off;
+        if (flush_tcp_tx(c) != 0) {
+            eip_tcp_client_drop(s, c);
+            return 1;
+        }
+        if (c->tx_off > prev_off || c->tx_len == 0) {
+            did_work = 1;
+        }
+        if (c->tx_len > 0) {
+            return did_work;
+        }
+    }
+
+    for (;;) {
+        while (c->tx_len == 0 && c->rx_len >= EIP_ENCAP_HDR_SIZE) {
             uint16_t length = eip_rd_le16(c->rx + 2);
             size_t need = EIP_ENCAP_HDR_SIZE + (size_t)length;
             /* A legal PDU is at most 65511 bytes of data and fits in rx.
@@ -816,8 +876,7 @@ static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
                 if (s->tops_set && s->tops.tcp_send) {
                     s->tops.tcp_send(s->tops.ctx, resp, resp_len);
                 } else {
-                    ssize_t w = send(c->fd, resp, resp_len, MSG_NOSIGNAL);
-                    if (w < 0 && (errno == EPIPE || errno == ECONNRESET)) {
+                    if (send_tcp_response(c, resp, resp_len) != 0) {
                         eip_tcp_client_drop(s, c);
                         return 1;
                     }
@@ -825,7 +884,35 @@ static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
             }
             memmove(c->rx, c->rx + need, c->rx_len - need);
             c->rx_len -= need;
+            did_work = 1;
         }
+
+        if (c->tx_len > 0) {
+            return did_work;
+        }
+
+        if (c->rx_len >= sizeof(c->rx)) {
+            eip_tcp_client_drop(s, c);
+            return 1;
+        }
+
+        uint8_t tmp[2048];
+        ssize_t n = recv(c->fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) {
+            if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                eip_tcp_client_drop(s, c);
+                return 1;
+            }
+            break;
+        }
+        did_work = 1;
+        if (c->rx_len + (size_t)n > sizeof(c->rx)) {
+            eip_tcp_client_drop(s, c);
+            return 1;
+        }
+        memcpy(c->rx + c->rx_len, tmp, (size_t)n);
+        c->rx_len += (size_t)n;
+        c->last_rx_ns = eip_now_ns();
     }
     return did_work;
 }

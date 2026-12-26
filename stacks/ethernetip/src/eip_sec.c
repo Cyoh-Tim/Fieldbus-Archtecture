@@ -386,6 +386,9 @@ void eip_sec_tls_stop(eip_stack_t *s)
         eip_encap_drop_owner(s, eip_tls_owner_id(i));
         pthread_mutex_unlock(&s->lock);
         s->tls_clients[i].active = 0;
+        s->tls_clients[i].tx_len = 0;
+        s->tls_clients[i].tx_off = 0;
+        s->tls_clients[i].rx_len = 0;
     }
     if (s->tls_listen_fd >= 0) {
         close(s->tls_listen_fd);
@@ -435,6 +438,8 @@ static void tls_drop(eip_stack_t *s, eip_tls_client_t *c)
     c->active = 0;
     c->hs_done = 0;
     c->rx_len = 0;
+    c->tx_len = 0;
+    c->tx_off = 0;
     c->peer_ip = 0;
     c->last_rx_ns = 0;
 }
@@ -528,6 +533,53 @@ static int tls_handshake(eip_stack_t *s, eip_tls_client_t *c)
     return -1;
 }
 
+/* Push a queued TLS tail. WANT_WRITE leaves remainder in place for next poll. */
+static int flush_tls_tx(eip_tls_client_t *c)
+{
+    while (c->tx_off < c->tx_len) {
+        int w = SSL_write(c->ssl, c->tx + c->tx_off, (int)(c->tx_len - c->tx_off));
+        if (w <= 0) {
+            int err = SSL_get_error(c->ssl, w);
+            if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+                return 0;
+            }
+            return -1;
+        }
+        c->tx_off += (size_t)w;
+    }
+    c->tx_len = 0;
+    c->tx_off = 0;
+    return 0;
+}
+
+/* Send one TLS response. A short write or WANT_WRITE keeps unsent tail in c->tx.
+ * Caller must not queue another response until flush_tls_tx clears it. */
+static int send_tls_response(eip_tls_client_t *c, const uint8_t *buf, size_t len)
+{
+    size_t off = 0;
+    if (c->tx_len != 0 || len == 0 || len > EIP_TCP_BUF_MAX) {
+        return -1;
+    }
+    while (off < len) {
+        int w = SSL_write(c->ssl, buf + off, (int)(len - off));
+        if (w <= 0) {
+            int err = SSL_get_error(c->ssl, w);
+            if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+                break;
+            }
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    if (off < len) {
+        size_t left = len - off;
+        memcpy(c->tx, buf + off, left);
+        c->tx_len = left;
+        c->tx_off = 0;
+    }
+    return 0;
+}
+
 static int tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
 {
     int did_work = 0;
@@ -542,28 +594,33 @@ static int tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
         }
         did_work = 1;
     }
+
+    if (c->tx_len > 0) {
+        size_t prev_off = c->tx_off;
+        if (flush_tls_tx(c) != 0) {
+            tls_drop(s, c);
+            return 1;
+        }
+        if (c->tx_off > prev_off || c->tx_len == 0) {
+            did_work = 1;
+        }
+        if (c->tx_len > 0) {
+            return did_work;
+        }
+    }
+
     uint8_t tmp[2048];
     while (budget-- > 0) {
-        int n = SSL_read(c->ssl, tmp, (int)sizeof(tmp));
-        if (n <= 0) {
-            int err = SSL_get_error(c->ssl, n);
-            if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                break;
-            }
-            tls_drop(s, c);
-            break;
-        }
-        did_work = 1;
-        c->last_rx_ns = eip_now_ns();
-        if (c->rx_len + (size_t)n > sizeof(c->rx)) {
-            tls_drop(s, c);
-            break;
-        }
-        memcpy(c->rx + c->rx_len, tmp, (size_t)n);
-        c->rx_len += (size_t)n;
-        while (c->rx_len >= EIP_ENCAP_HDR_SIZE) {
+        while (c->tx_len == 0 && c->rx_len >= EIP_ENCAP_HDR_SIZE) {
             uint16_t length = eip_rd_le16(c->rx + 2);
             size_t need = EIP_ENCAP_HDR_SIZE + length;
+            if ((size_t)length > EIP_ENCAP_LEN_MAX || need > sizeof(c->rx)) {
+                LOG_WARN("ethernetip",
+                         "encapsulation length %u exceeds %u — closing TLS",
+                         length, (unsigned)EIP_ENCAP_LEN_MAX);
+                tls_drop(s, c);
+                return 1;
+            }
             if (c->rx_len < need) {
                 break;
             }
@@ -581,19 +638,42 @@ static int tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
                 return 1;
             }
             if (rc == 0 && resp_len > 0) {
-                int w = SSL_write(c->ssl, resp, (int)resp_len);
-                if (w <= 0) {
-                    int err = SSL_get_error(c->ssl, w);
-                    if (err != SSL_ERROR_WANT_READ &&
-                        err != SSL_ERROR_WANT_WRITE) {
-                        tls_drop(s, c);
-                        return 1;
-                    }
+                if (send_tls_response(c, resp, resp_len) != 0) {
+                    tls_drop(s, c);
+                    return 1;
                 }
             }
             memmove(c->rx, c->rx + need, c->rx_len - need);
             c->rx_len -= need;
+            did_work = 1;
         }
+
+        if (c->tx_len > 0) {
+            return did_work;
+        }
+
+        if (c->rx_len >= sizeof(c->rx)) {
+            tls_drop(s, c);
+            return 1;
+        }
+
+        int n = SSL_read(c->ssl, tmp, (int)sizeof(tmp));
+        if (n <= 0) {
+            int err = SSL_get_error(c->ssl, n);
+            if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+                break;
+            }
+            tls_drop(s, c);
+            return 1;
+        }
+        did_work = 1;
+        c->last_rx_ns = eip_now_ns();
+        if (c->rx_len + (size_t)n > sizeof(c->rx)) {
+            tls_drop(s, c);
+            return 1;
+        }
+        memcpy(c->rx + c->rx_len, tmp, (size_t)n);
+        c->rx_len += (size_t)n;
     }
     return did_work;
 }
