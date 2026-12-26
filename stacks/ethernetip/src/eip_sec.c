@@ -42,24 +42,6 @@ int eip_sec_service_needs_mac(uint8_t service)
     }
 }
 
-static void mac_input(uint32_t session, const uint8_t *cip, size_t cip_len,
-                      uint8_t *buf, size_t *out_len, size_t cap)
-{
-    size_t n = 4 + cip_len;
-    if (n > cap) {
-        n = cap;
-    }
-    eip_wr_le32(buf, session);
-    if (cip_len && n > 4) {
-        size_t c = n - 4;
-        if (c > cip_len) {
-            c = cip_len;
-        }
-        memcpy(buf + 4, cip, c);
-    }
-    *out_len = n;
-}
-
 int eip_sec_check_ucmm(eip_stack_t *s, uint32_t session, const uint8_t *cip,
                        size_t cip_len, const uint8_t *mac_item, size_t mac_len)
 {
@@ -82,11 +64,10 @@ int eip_sec_check_ucmm(eip_stack_t *s, uint32_t session, const uint8_t *cip,
                  EIP_OWN_SECURITY_PROFILE, s->cfg.security_class);
         return -EPERM;
     }
-    uint8_t material[4 + EIP_EXPLICIT_DATA_MAX + 64];
-    size_t mlen = 0;
-    mac_input(session, cip, cip_len, material, &mlen, sizeof(material));
-    if (eip_hmac_verify(s->cfg.psk, EIP_PSK_LEN, material, mlen, mac_item) !=
-        0) {
+    uint8_t sess_buf[4];
+    eip_wr_le32(sess_buf, session);
+    if (eip_hmac_verify_parts(s->cfg.psk, EIP_PSK_LEN, sess_buf, sizeof(sess_buf),
+                             cip, cip_len, mac_item) != 0) {
         LOG_WARN("ethernetip",
                  "%s: integrity MAC 검증 실패 (security_class=%d)",
                  EIP_OWN_SECURITY_PROFILE, s->cfg.security_class);
@@ -103,11 +84,11 @@ size_t eip_sec_append_mac_item(eip_stack_t *s, uint32_t session,
         cap < 4 + EIP_HMAC_LEN) {
         return 0;
     }
-    uint8_t material[4 + EIP_EXPLICIT_DATA_MAX + 64];
-    size_t mlen = 0;
-    mac_input(session, cip, cip_len, material, &mlen, sizeof(material));
+    uint8_t sess_buf[4];
+    eip_wr_le32(sess_buf, session);
     uint8_t mac[EIP_HMAC_LEN];
-    eip_hmac_sha256(s->cfg.psk, EIP_PSK_LEN, material, mlen, mac);
+    eip_hmac_sha256_parts(s->cfg.psk, EIP_PSK_LEN, sess_buf, sizeof(sess_buf),
+                          cip, cip_len, mac);
     eip_wr_le16(out + 0, EIP_SEC_ITEM_INTEGRITY);
     eip_wr_le16(out + 2, EIP_HMAC_LEN);
     memcpy(out + 4, mac, EIP_HMAC_LEN);
