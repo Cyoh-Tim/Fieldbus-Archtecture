@@ -37,7 +37,7 @@
       "scale": 0.1,
       "endian": "ABCD",
       "address": {
-        "slmp": { "device": "D", "address": "110", "quantity": 1 }
+        "slmp": { "device": "D", "address": "116", "quantity": 1 }
       }
     }
   ]

@@ -885,8 +885,6 @@ def _slmp_word_ranges(cfg: dict):
         yield p["name"], dev, head, head + n - 1
 
 
-@known_defect("A20261020-1", "예제 SLMP config 의 barcode_value (문자열 32자 = D100~D115) 가 temperature (D110) 와 겹친다. "
-              "바코드 쓰기가 온도를 0 으로 덮어 sw-master-soak 가 가끔 0°C 를 읽는다 (#140)")
 @pytest.mark.parametrize("path", SLMP_EXAMPLE_CONFIGS, ids=[p.name for p in SLMP_EXAMPLE_CONFIGS])
 def test_example_slmp_config_points_do_not_overlap(path):
     ranges = list(_slmp_word_ranges(json.loads(path.read_text())))

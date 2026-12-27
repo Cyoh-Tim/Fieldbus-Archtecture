@@ -423,8 +423,7 @@ def run_slmp(args: argparse.Namespace) -> int:
         sock = connect_tcp(args.host, args.slmp_port)
 
     def cycle(n: int) -> str | None:
-        # fake_sensor.slmp.json: barcode D100 (16 words), temperature D110
-        # (overlaps the barcode window; string is null-padded before D110).
+        # fake_sensor.slmp.json: barcode D100 (16 words = D100~D115), temperature D116 (1 word).
         req = slmp_encode_batch_read(net, pc, dest, mon, SLMP_DEV_D, 100, 16)
         end, data = slmp_decode_resp(slmp_transact(sock, req))
         if end != SLMP_END_OK:
@@ -433,12 +432,12 @@ def run_slmp(args: argparse.Namespace) -> int:
             return f"short D100 payload {len(data)}"
         be = slmp_words_le_to_be_chars(data[:32])
         barcode = unpack_barcode_be_chars(be[0:32])
-        treq = slmp_encode_batch_read(net, pc, dest, mon, SLMP_DEV_D, 110, 1)
+        treq = slmp_encode_batch_read(net, pc, dest, mon, SLMP_DEV_D, 116, 1)
         tend, tdata = slmp_decode_resp(slmp_transact(sock, treq))
         if tend != SLMP_END_OK:
-            return f"batch_read D110 end_code=0x{tend:04x}"
+            return f"batch_read D116 end_code=0x{tend:04x}"
         if len(tdata) < 2:
-            return f"short D110 payload {len(tdata)}"
+            return f"short D116 payload {len(tdata)}"
         tbe = slmp_words_le_to_be_chars(tdata[:2])
         temp_raw = struct.unpack(">H", tbe)[0]
         temp_c = temp_raw * 0.1
