@@ -227,7 +227,7 @@ stacks/slmp/src/slmp_stack.c   ← TCP, Binary 3E, 디바이스 맵, batch R/W
 | name | access | 가이드를 이렇게 읽은 것 | 동작 |
 |------|--------|-------------------------|------|
 | `barcode_value` | read | D100, ASCII 32자 | 앱 write → D100.. 에 문자열 팩킹 후 PLC write |
-| `temperature` | read | D110, u16, 스케일 0.1 | eng↔raw 변환 후 D110 write |
+| `temperature` | read | D116, u16, 스케일 0.1 | eng↔raw 변환 후 D116 write |
 | `pressure` | read | D200, float, 워드스왑(CDAB) | 2워드, 엔디안 적용 |
 | `plc_trigger` | write | M10 비트 | poll 시 M10 batch read |
 | `alarm_bit` | write | D300 의 bit3 | 워드 읽어 비트 마스킹 |

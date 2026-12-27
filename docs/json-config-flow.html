@@ -425,7 +425,7 @@ const PROTO = {
     adapter: "adapters/slmp → stacks/slmp",
     params: 'role:"client", plc_ip:"192.168.0.20", port:5000, frame:"3E"',
     wire: (p) => `3E batch read D${p.addr} → raw ${p.raw} → eng ${p.eng}`,
-    baseAddr: 110,
+    baseAddr: 116,
     editAddr: 120,
     addrKey: "slmp",
     json: (tempAddr) => `{

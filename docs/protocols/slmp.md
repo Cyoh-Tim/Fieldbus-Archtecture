@@ -1093,7 +1093,7 @@ SLMP 는 PLC 가 **서버 포트를 열어 줘야** 동작한다. 공장 출하 
 
 ```
 ┌─────────────────────┐   값/타입/엔디안/스케일. 프로토콜 모름
-│  mapping (앱 계층)  │   "temperature = D110 * 0.1"
+│  mapping (앱 계층)  │   "temperature = D116 * 0.1"
 ├─────────────────────┤
 │  device table/parse │   "X1A" → (0x9C, 26, bit)
 ├─────────────────────┤
@@ -1489,12 +1489,12 @@ write_point("temperature", 25.5)                     poll_cycle()
    │ scale: raw = (25.5-offset)/0.1 = 255              │ access=write 포인트마다
    │ slmp_encode_number → canonical BE [00 FF]         │ remote_sync_read
    │ endian 적용 → 창                                   │   slmp_stack_client_batch_read
-   │ write_map_window → 로컬 맵 D110                    │     0401 요청 → 응답 LE → BE 창
+   │ write_map_window → 로컬 맵 D116                    │     0401 요청 → 응답 LE → BE 창
    │ remote_sync_write                                 │     → 로컬 맵 갱신
    │   slmp_stack_client_batch_write                   ▼
    │     BE 창 → LE 워드 → 1401 요청                 read_point("plc_trigger")
    ▼                                                   → 로컬 맵에서 창 읽기 → 변환 → 앱
-  PLC D110 = 0x00FF
+  PLC D116 = 0x00FF
 ```
 
 서버 모드(`role: "server"`)에서는 PLC 통신 없이 로컬 맵만 읽고 쓰며, 외부 SLMP 클라이언트가 그 맵에
@@ -1526,7 +1526,7 @@ JSON 숫자 필드는 문자열 `"0x3FF"` 도 받는다(`strtol(…, 0)`, [`slmp
 | 포인트 | 설정 | 실제로 PLC 와 주고받는 것 |
 |--------|------|---------------------------|
 | `barcode_value` | `string`, `length: 32`, D100 | 16워드(`D100~D115`) 일괄 쓰기. 문자 배치는 11.1 절 주의 |
-| `temperature` | `uint16`, `scale: 0.1`, `"address": "110"` | D110 1워드. 앱은 float32(BE 4바이트)로 25.5 를 주고, 어댑터가 255 로 변환 |
+| `temperature` | `uint16`, `scale: 0.1`, `"address": "116"` | D116 1워드. 앱은 float32(BE 4바이트)로 25.5 를 주고, 어댑터가 255 로 변환 |
 | `pressure` | `float`, `endian: "CDAB"`, D200, quantity 2 | D200=하위 워드, D201=상위 워드 → **MELSEC 관례(4.6)와 일치** [검증] |
 | `plc_trigger` | `bool`, M10, `unit: "bit"` | M10 1점 **비트 단위** 읽기. 데이터는 니블 (부록 D-1, T10-1) |
 | `alarm_bit` | `bool`, D300, `bit: 3` | D300 1워드 읽고 bit3 추출 |
