@@ -73,6 +73,8 @@ static int tcp_connect(int port)
     if (fd < 0) {
         return -1;
     }
+    int rb = 2048;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rb, sizeof(rb));
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t)port);
