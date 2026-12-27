@@ -191,6 +191,7 @@
 | 161 | A20261220-2 | SLMP `map_bits` 가 음수면 비트 슬롯 워드 수가 `uint32` 로 넘쳐 0 워드 — 원격 비트 요청이 할당 밖 힙을 읽고 씀 (서버·클라이언트 캐시, ASan heap-buffer-overflow) (중간) | `stacks/slmp/`, `tests/` | A20261220-2 | 2026-12-20 감사 (opus). 보고서 [audits/20261220-slmp.md](audits/20261220-slmp.md). 큐 126 (`head + quantity` 넘침) 과 원인이 다르다. 어댑터의 음수 거절은 `[Claude 확인 요청]` 으로 |
 | 162 | A20261220-1 | SLMP 클라이언트 어댑터가 `network_no`·`pc_no`·`dest_multidrop`(1B)·`dest_module_io`·`monitoring_timer`(2B)·`port` 의 범위 밖 값을 잘라 다른 국·모듈·포트로 보냄 (`fb_open` 성공) (중간) | `adapters/slmp/`, `tests/` | A20261220-1 ×6 | 같은 보고서. 근거 pymcprotocol `setaccessopt` (ValueError). Modbus 큐 156 (`unit_id` 256) 과 같은 유형 |
 | 163 | A20261220-3 | PN 어댑터의 장치 최소 주기가 `cycle_ms` 를 따르지 않음 (`protocol_params.cycle_us` 기본 8000 만 봄 — `cycle_ms` 16 에서 8 ms Connect 수락) (중간) | `adapters/profinet/`, `tests/` | A20261220-3 | 출처 #314 "발견한 다른 문제" 1 (검증 담당 재현). 보고서 [audits/20261220-proposals.md](audits/20261220-proposals.md). EIP 큐 82 (#314) 와 같은 방식, `set_cycle_ms` 콜백 사용 |
+| 164 | A20261226-1 | EIP HMAC 계산 실패 (할당 실패 등) 를 검증이 알지 못하고 초기화 안 된 값이나 0 과 비교 — 계산하지 못했으면 거부해야 함 (낮음) | `stacks/ethernetip/`, `tests/` | 없음 | 출처 #332 검증 (검증 담당 재현). 보고서 [audits/20261226-eip-hmac-fail-open.md](audits/20261226-eip-hmac-fail-open.md). 큐 121 (#332) 이후. #332 이전부터 있던 문제. 할당 실패가 나야 닿아 게이트에는 넣지 않음 |
 
 ## v0.2.0 릴리스 게이트
 
