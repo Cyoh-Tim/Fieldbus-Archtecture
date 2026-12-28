@@ -466,12 +466,19 @@ static int parse_points(eip_ctx_t *ctx, const char *points_json)
         snprintf(pt->name, sizeof(pt->name), "%s", name->valuestring);
         snprintf(pt->access, sizeof(pt->access), "%s",
                  cJSON_IsString(access) ? access->valuestring : "read");
-        pt->length = cJSON_IsNumber(length) ? length->valueint : 1;
+
+        int has_len = 0;
+        int parsed_len = 1;
+        if (cJSON_IsNumber(length) && length->valueint > 0) {
+            has_len = 1;
+            parsed_len = length->valueint;
+        }
+
         cJSON *dtype = cJSON_GetObjectItemCaseSensitive(p, "data_type");
         if (!cJSON_IsString(dtype)) {
             dtype = cJSON_GetObjectItemCaseSensitive(p, "datatype");
         }
-        if (cJSON_IsString(dtype)) {
+        if (cJSON_IsString(dtype) && dtype->valuestring && dtype->valuestring[0]) {
             eip_dt_t dt = EIP_DT_NONE;
             if (eip_parse_dt(dtype->valuestring, &dt) != 0) {
                 LOG_WARN("ethernetip",
@@ -481,7 +488,12 @@ static int parse_points(eip_ctx_t *ctx, const char *points_json)
             }
             pt->data_type = dt;
             pt->endian_width = eip_endian_width(dt);
+        } else {
+            /* data_type 생략 시 코어·Modbus 와 같이 기본 uint16 */
+            pt->data_type = EIP_DT_UINT16;
+            pt->endian_width = eip_endian_width(EIP_DT_UINT16);
         }
+
         cJSON *sc = cJSON_GetObjectItemCaseSensitive(p, "scale");
         if (!cJSON_IsNumber(sc)) {
             sc = cJSON_GetObjectItemCaseSensitive(p, "gain");
@@ -505,10 +517,21 @@ static int parse_points(eip_ctx_t *ctx, const char *points_json)
         cJSON *inst = cJSON_GetObjectItemCaseSensitive(eip, "instance");
         cJSON *attr = cJSON_GetObjectItemCaseSensitive(eip, "attribute");
         cJSON *alen = cJSON_GetObjectItemCaseSensitive(eip, "length");
-        if (cJSON_IsNumber(alen)) {
-            pt->length = alen->valueint;
+        if (cJSON_IsNumber(alen) && alen->valueint > 0) {
+            has_len = 1;
+            parsed_len = alen->valueint;
         }
         pt->byte_offset = cJSON_IsNumber(off) ? off->valueint : 0;
+
+        if (has_len) {
+            pt->length = parsed_len;
+        } else {
+            int wlen = eip_type_wire_len(pt->data_type);
+            pt->length = (wlen > 0) ? wlen : 1;
+        }
+        if (pt->length <= 0) {
+            pt->length = 1;
+        }
 
         if (cJSON_IsString(tag) && tag->valuestring[0]) {
             pt->kind = EIP_ADDR_TAG;

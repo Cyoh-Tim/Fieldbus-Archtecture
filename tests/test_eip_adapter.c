@@ -853,6 +853,86 @@ static void test_min_rpi_follows_cycle_ms(void)
     }
 }
 
+static const char *k_a20261025_4_cfg =
+    "{\n"
+    "  \"protocol\": \"ethernetip\",\n"
+    "  \"device\": {\"name\": \"eip_a20261025_4\", \"role\": \"server\"},\n"
+    "  \"cycle_ms\": 8,\n"
+    "  \"protocol_params\": {\n"
+    "    \"role\": \"server\", \"mock\": true, \"security_class\": 0,\n"
+    "    \"input_assembly\": 150, \"output_assembly\": 101,\n"
+    "    \"input_size\": 64, \"output_size\": 16\n"
+    "  },\n"
+    "  \"points\": [\n"
+    "    {\"name\": \"u16_nolen\", \"access\": \"read\", \"data_type\": \"uint16\",\n"
+    "     \"address\": {\"ethernetip\": {\"assembly\": 150, \"byte_offset\": 48}}},\n"
+    "    {\"name\": \"i32_nolen\", \"access\": \"read\", \"data_type\": \"int32\",\n"
+    "     \"address\": {\"ethernetip\": {\"assembly\": 150, \"byte_offset\": 52}}},\n"
+    "    {\"name\": \"nodt\", \"access\": \"read\", \"length\": 2,\n"
+    "     \"address\": {\"ethernetip\": {\"assembly\": 150, \"byte_offset\": 56, \"length\": 2}}},\n"
+    "    {\"name\": \"cmd_nolen\", \"access\": \"write\", \"data_type\": \"uint16\",\n"
+    "     \"address\": {\"ethernetip\": {\"assembly\": 101, \"byte_offset\": 4}}},\n"
+    "    {\"name\": \"nodt_nolen\", \"access\": \"read\",\n"
+    "     \"address\": {\"ethernetip\": {\"assembly\": 150, \"byte_offset\": 60}}}\n"
+    "  ]\n"
+    "}\n";
+
+static void test_numeric_defaults_a20261025_4(void)
+{
+    fb_runtime_t *rt = NULL;
+    expect(open_cfg(k_a20261025_4_cfg, &rt) == FB_OK, "open a20261025_4 cfg");
+    if (!rt) {
+        return;
+    }
+    eip_stack_t *s = stack_of(rt);
+    expect(s != NULL, "a20261025_4 stack");
+
+    /* 1. uint16 with omitted length: 300 -> wire 2C 01 */
+    expect(fb_write_u32(rt, "u16_nolen", 300) == FB_OK, "write u16_nolen");
+    const uint8_t exp_u16[] = {0x2C, 0x01};
+    expect_input_le(rt, 48, exp_u16, 2, "u16_nolen wire 2C 01");
+    uint32_t val_u16 = 0;
+    expect(fb_read_u32(rt, "u16_nolen", &val_u16) == FB_OK && val_u16 == 300,
+           "read u16_nolen 300");
+
+    /* 2. int32 with omitted length: -2 -> wire FE FF FF FF */
+    expect(fb_write_i32(rt, "i32_nolen", -2) == FB_OK, "write i32_nolen");
+    const uint8_t exp_i32[] = {0xFE, 0xFF, 0xFF, 0xFF};
+    expect_input_le(rt, 52, exp_i32, 4, "i32_nolen wire FE FF FF FF");
+    int32_t val_i32 = 0;
+    expect(fb_read_i32(rt, "i32_nolen", &val_i32) == FB_OK && val_i32 == -2,
+           "read i32_nolen -2");
+
+    /* 3. omitted data_type with length 2: defaults to uint16 (LE swap) -> wire 2C 01 */
+    expect(fb_write_u32(rt, "nodt", 300) == FB_OK, "write nodt");
+    expect_input_le(rt, 56, exp_u16, 2, "nodt wire 2C 01");
+    uint32_t val_nodt = 0;
+    expect(fb_read_u32(rt, "nodt", &val_nodt) == FB_OK && val_nodt == 300,
+           "read nodt 300");
+
+    /* 4. output point with omitted length read from scanner: wire 2C 01 -> read 300 */
+    if (s) {
+        expect(eip_stack_write_output(s, 4, exp_u16, 2) == 2,
+               "stack write output cmd_nolen");
+    }
+    uint32_t val_cmd = 0;
+    expect(fb_read_u32(rt, "cmd_nolen", &val_cmd) == FB_OK, "read cmd_nolen rc");
+    if (val_cmd != 300) {
+        fprintf(stderr, "FAIL: cmd_nolen got %u want 300\n", val_cmd);
+        g_fail = 1;
+    }
+
+    /* 5. both omitted data_type and length: defaults to uint16 (2 bytes, LE) */
+    expect(fb_write_u32(rt, "nodt_nolen", 300) == FB_OK, "write nodt_nolen");
+    expect_input_le(rt, 60, exp_u16, 2, "nodt_nolen wire 2C 01");
+    uint32_t val_nodt_nolen = 0;
+    expect(fb_read_u32(rt, "nodt_nolen", &val_nodt_nolen) == FB_OK &&
+               val_nodt_nolen == 300,
+           "read nodt_nolen 300");
+
+    fb_close(rt);
+}
+
 int main(void)
 {
     test_repro_status_word();
@@ -862,6 +942,7 @@ int main(void)
     test_assembly_directions();
     test_repro_scale();
     test_min_rpi_follows_cycle_ms();
+    test_numeric_defaults_a20261025_4();
     if (g_fail) {
         fprintf(stderr, "test_eip_adapter: FAILED\n");
         return 1;
