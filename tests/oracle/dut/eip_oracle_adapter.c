@@ -4,6 +4,7 @@
  *   eip_oracle_adapter --tcp-port N --udp-port M [--seconds S]
  *                      [--input-size B] [--config-size B] [--acd]
  *                      [--bind-ip A] [--report-output]
+ *                      [--secure-tcp-port N --psk-hex HEX]
  *
  * Assemblies: input 150 (8 bytes by default, seeded 01 02 03 ...; byte i =
  * (i+1) & 0xFF), output 101 (4 bytes), config 100 (0 bytes by default).
@@ -14,6 +15,8 @@
  * tests run it inside a network namespace). --report-output prints
  * "OUT up=<class1_up> <hex>" to stderr whenever the output image or the
  * Class 1 state changes (lab tests read it).
+ * --secure-tcp-port with --psk-hex (64 hex digits) turns on security_class 2
+ * (TLS-PSK listener on that port) for test_eip_tls_oracle.py.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -42,6 +45,8 @@ int main(int argc, char **argv)
     int config_size = 0;
     int acd = 0;
     int report_output = 0;
+    int secure_port = 0;
+    const char *psk_hex = NULL;
     const char *bind_ip = "127.0.0.1";
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--tcp-port") == 0 && i + 1 < argc) {
@@ -56,6 +61,10 @@ int main(int argc, char **argv)
             config_size = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--bind-ip") == 0 && i + 1 < argc) {
             bind_ip = argv[++i];
+        } else if (strcmp(argv[i], "--secure-tcp-port") == 0 && i + 1 < argc) {
+            secure_port = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--psk-hex") == 0 && i + 1 < argc) {
+            psk_hex = argv[++i];
         } else if (strcmp(argv[i], "--report-output") == 0) {
             report_output = 1;
         } else if (strcmp(argv[i], "--acd") == 0) {
@@ -84,6 +93,24 @@ int main(int argc, char **argv)
     cfg.config_size = (uint16_t)config_size;
     cfg.rpi_us = 8000;
     cfg.security_class = 0;
+    if (secure_port > 0) {
+        if (!psk_hex || strlen(psk_hex) != 2 * sizeof(cfg.psk)) {
+            fprintf(stderr, "--secure-tcp-port needs --psk-hex (%zu digits)\n",
+                    2 * sizeof(cfg.psk));
+            return 1;
+        }
+        for (size_t i = 0; i < sizeof(cfg.psk); i++) {
+            unsigned v = 0;
+            if (sscanf(psk_hex + 2 * i, "%2x", &v) != 1) {
+                fprintf(stderr, "bad --psk-hex\n");
+                return 1;
+            }
+            cfg.psk[i] = (uint8_t)v;
+        }
+        cfg.psk_set = 1;
+        cfg.security_class = 2;
+        cfg.secure_tcp_port = secure_port;
+    }
     cfg.lldp_enable = 0;
     cfg.acd_enable = acd;
 

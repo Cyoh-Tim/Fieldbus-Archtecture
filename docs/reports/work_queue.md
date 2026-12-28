@@ -192,6 +192,12 @@
 | 162 | A20261220-1 | SLMP 클라이언트 어댑터가 `network_no`·`pc_no`·`dest_multidrop`(1B)·`dest_module_io`·`monitoring_timer`(2B)·`port` 의 범위 밖 값을 잘라 다른 국·모듈·포트로 보냄 (`fb_open` 성공) (중간) | `adapters/slmp/`, `tests/` | A20261220-1 ×6 | 같은 보고서. 근거 pymcprotocol `setaccessopt` (ValueError). Modbus 큐 156 (`unit_id` 256) 과 같은 유형 |
 | 163 | A20261220-3 | PN 어댑터의 장치 최소 주기가 `cycle_ms` 를 따르지 않음 (`protocol_params.cycle_us` 기본 8000 만 봄 — `cycle_ms` 16 에서 8 ms Connect 수락) (중간) | `adapters/profinet/`, `tests/` | A20261220-3 | 출처 #314 "발견한 다른 문제" 1 (검증 담당 재현). 보고서 [audits/20261220-proposals.md](audits/20261220-proposals.md). EIP 큐 82 (#314) 와 같은 방식, `set_cycle_ms` 콜백 사용 |
 | 164 | A20261226-1 | EIP HMAC 계산 실패 (할당 실패 등) 를 검증이 알지 못하고 초기화 안 된 값이나 0 과 비교 — 계산하지 못했으면 거부해야 함 (낮음) | `stacks/ethernetip/`, `tests/` | 없음 | 출처 #332 검증 (검증 담당 재현). 보고서 [audits/20261226-eip-hmac-fail-open.md](audits/20261226-eip-hmac-fail-open.md). 큐 121 (#332) 이후. #332 이전부터 있던 문제. 할당 실패가 나야 닿아 게이트에는 넣지 않음 |
+| 165 | A20261227-1 | EIP TLS 접속 하나의 실패 (쓰레기 바이트·틀린 PSK) 가 OpenSSL 오류 큐에 남아 다른 정상 TLS 접속을 끊음 — 인증 전 원격 DoS (`security_class` 2) (높음) | `stacks/ethernetip/`, `tests/` | A20261227-1 ×2 | 출처 #335 검증 (검증 담당 재현). 보고서 [audits/20261227-eip-tls-error-queue.md](audits/20261227-eip-tls-error-queue.md). v0.2.0 게이트 (b). 근거 OpenSSL `SSL_get_error(3)`. 큐 170 과 같은 파일이라 한 PR 이어도 된다 (그때 두 표시 함께 삭제 허용) |
+| 166 | A20261227-2 | EIP TCP 연결 하나의 읽기에 상한이 없어, 계속 보내는 연결 하나 (세션 불필요) 가 poll 을 붙잡고 T→O 생산·워치독·앱 API 를 멈춤 (높음) | `stacks/ethernetip/`, `tests/` | A20261227-2 | 2026-12-27 감사 (opus). 보고서 [audits/20261227-eip-stack.md](audits/20261227-eip-stack.md). v0.2.0 게이트 (b). 근거 OpENer `generic_networkhandler.c`. 큐 144 (#323) 는 슬롯 사이, 이것은 슬롯 안. 큐 167 과 같은 파일이라 한 PR 이어도 된다 (그때 두 표시 함께 삭제 허용) |
+| 167 | A20261227-3 | EIP UDP I/O 포트의 길이 0 데이터그램이 그 poll 의 수신을 끝내 O→T 가 밀림 — 초당 200개에 출력 1.3 s 지연, 3000개에 연결 끊김 (높음) | `stacks/ethernetip/`, `tests/` | A20261227-3 | 같은 보고서. v0.2.0 게이트 (b). 근거 RFC 768, `recv(2)`, 같은 파일의 `service_udp_encap`. 큐 166 과 한 PR 이어도 된다 |
+| 168 | A20261227-4 | EIP 멀티캐스트 T→O 가 `bind_ip` 0.0.0.0 이면 Forward Open 이 들어온 NIC 가 아니라 기본 경로 NIC 로 나감 (NIC 2개에서 스캐너가 데이터를 못 받음) (중간) | `stacks/ethernetip/`, `tests/` | A20261227-4 (root) | 같은 보고서. 근거 OpENer `IP_MULTICAST_IF`. #289 후속. 오라클은 root + netns 가 필요해 권한이 없으면 건너뛴다 — 검증 담당이 확인 |
+| 169 | A20261227-5 | EIP 소유권 없는 Input Only 연결의 구성 데이터가 열린 Exclusive Owner 의 구성을 덮어씀 (`0x01/0x0106` 이어야) (중간) | `stacks/ethernetip/`, `tests/` | A20261227-5 | 같은 보고서. 근거 OpENer `HandleConfigData`. 어댑터는 config 크기가 1 이라 지금은 스택 직접 사용에만 해당 |
+| 170 | A20261227-6 | EIP TLS 포트가 `bind_ip` 를 무시하고 모든 인터페이스에서 들음 (중간) | `stacks/ethernetip/`, `tests/` | A20261227-6 | 같은 보고서. 근거 `eip_stack.h` `bind_ip` 계약. 큐 165 와 한 PR 이어도 된다 |
 
 ## v0.2.0 릴리스 게이트
 
@@ -223,8 +229,11 @@
 | 143 | A20261129-1 | b | PN DCP Get/Set 멀티캐스트 목적지 수락 — 전 장치 이름·IP 변경·초기화 |
 | 144 | A20261129-2 | b | EIP poll 예산 0번 슬롯 고정 — 유휴 연결로 다른 클라이언트 기아 |
 | 145 | A20261129-3 | b | PN RPC 출발지 0.0.0.0 소유자 검사 생략 |
+| 165 | A20261227-1 | b | EIP TLS 한 접속의 실패가 다른 TLS 접속을 끊음 (인증 전 원격 DoS) |
+| 166 | A20261227-2 | b | EIP TCP 연결 하나가 poll 을 독점해 I/O·워치독 정지 |
+| 167 | A20261227-3 | b | EIP 길이 0 UDP 데이터그램이 O→T 를 밀어냄 |
 
-(2026-11-15 기준 19행 — 11-12 큐 121, 11-15 큐 127·128 추가. 46 은 #195 로 끝남. 2026-11-29 큐 143–145 추가 (보안 감사).
+(2026-11-15 기준 19행 — 11-12 큐 121, 11-15 큐 127·128 추가. 46 은 #195 로 끝남. 2026-11-29 큐 143–145 추가 (보안 감사). 2026-12-27 기존 22행 모두 완료, 큐 165–167 추가 (#335 검증, EIP 스택 감사).
 이슈 발행 순서: 2026-12-01 부터 이 표의 행은 운영 규칙의 "우선 행" 으로 나머지 행보다 먼저 발행한다.)
 
 ## 이슈 본문 템플릿

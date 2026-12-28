@@ -90,3 +90,5 @@
 | 2026-12-21 | 제안 선별 (11단계): #317 | [20261221-proposals.md](20261221-proposals.md) | 없음 (큐 151 비고) | EIP 문서 0x5E·Port attr 1 서술. Message Router stub 은 기존 D24 |
 | 2026-12-22 | 큐 25 (T3) 완료 조건 재검토 + 실행 빈도 결정 기록 | [20261222-t3-review.md](20261222-t3-review.md) | 없음 (큐 25 완료, 운영 규칙) | SLMP 클라이언트 fail-fast·백오프 측정 (사이클 = 응답 대기 1회분), 회귀 오라클 추가. 하루 2회 운영 (게이트 기간) |
 | 2026-12-26 | #332 검증 중 발견 (EIP 보안) | [20261226-eip-hmac-fail-open.md](20261226-eip-hmac-fail-open.md) | 164 (A20261226-1, 낮음) | HMAC 계산 실패를 무시하고 비교 (할당 실패 주입 시 틀린 MAC 수락). #330 의 재연결 2 s 막힘은 결함 아님으로 정리 |
+| 2026-12-27 | #335 검증 중 발견 (EIP 보안) | [20261227-eip-tls-error-queue.md](20261227-eip-tls-error-queue.md) | 165 (A20261227-1, 게이트) | OpenSSL 오류 큐를 비우지 않아 한 TLS 접속의 실패가 다른 접속을 끊음. TLS 오라클 (`openssl s_client`) 처음 추가 |
+| 2026-12-27 | EtherNet/IP 스택 (일요일 감사, opus) | [20261227-eip-stack.md](20261227-eip-stack.md) | 166–170 (A20261227-2..6, 166·167 게이트) | TCP 연결 하나의 poll 독점, 길이 0 UDP 의 O→T 지연, 멀티캐스트 송신 NIC, 구성 데이터 덮어쓰기, TLS `bind_ip` 무시. 다음 라운드 후보 6건 기록 |

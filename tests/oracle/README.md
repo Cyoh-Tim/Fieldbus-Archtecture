@@ -8,7 +8,7 @@
 |---|---|---|---|
 | Modbus TCP | pymodbus, 사양 기반 가짜 서버 (클라이언트 경로) | `mb_seeded_server`, `mb_oracle_client`, `mb_slmp_oracle_app` | 루프백 TCP |
 | SLMP 3E | pymcprotocol (서버 경로), 사양 기반 가짜 PLC (클라이언트 경로) | `slmp_oracle_server`, `slmp_oracle_client`, `mb_slmp_oracle_app` | 루프백 TCP |
-| EtherNet/IP | pycomm3, scapy `enipTCP` + 사양 기반 인코더 (Forward Open, Class 1), 가짜 Logix (Originator) | `eip_oracle_adapter`, `eip_oracle_originator`, `eip_oracle_fbapi` | 루프백 TCP/UDP |
+| EtherNet/IP | pycomm3, scapy `enipTCP` + 사양 기반 인코더 (Forward Open, Class 1), 가짜 Logix (Originator), `openssl s_client` (TLS-PSK) | `eip_oracle_adapter`, `eip_oracle_originator`, `eip_oracle_fbapi` | 루프백 TCP/UDP |
 | PROFINET | scapy (`pnio`, `pnio_dcp`, `pnio_rpc`, `dcerpc`, `lldp`, `snmp`) | `pn_oracle_pipe`, `pn_oracle_app` | mock Ethernet (stdin/stdout) |
 
 `*_fbapi`, `*_app` DUT 는 공개 `fb_api` 로 설정 파일을 열어 **어댑터까지** 시험한다 (스케일, 주소 파싱, 바이트 순서 등).
