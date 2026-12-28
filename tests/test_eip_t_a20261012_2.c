@@ -214,11 +214,11 @@ static size_t build_fo(uint8_t *fo, uint16_t serial)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 20000);
     off += 4;
-    eip_wr_le16(fo + off, 6); /* O->T = output 4 + sequence 2 */
+    eip_wr_le16(fo + off, (uint16_t)(0x4000u | 6u)); /* O->T = output 4 + sequence 2 (P2P) */
     off += 2;
     eip_wr_le32(fo + off, 20000);
     off += 4;
-    eip_wr_le16(fo + off, 10); /* T->O = input 8 + sequence 2 */
+    eip_wr_le16(fo + off, (uint16_t)(0x4000u | 10u)); /* T->O = input 8 + sequence 2 (P2P) */
     off += 2;
     fo[off++] = 0x01;
     fo[off++] = 4;

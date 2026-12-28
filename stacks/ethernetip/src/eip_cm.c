@@ -580,6 +580,16 @@ int eip_cm_forward_open(eip_stack_t *s, const uint8_t *data, size_t len,
 
     unsigned o2t_type = ncp_conn_type(o2t_params, large);
     unsigned t2o_type = ncp_conn_type(t2o_params, large);
+    if (o2t_type == 0u && t2o_type == 0u) {
+        LOG_WARN("ethernetip",
+                 "Forward Open rejected: Null Forward Open not supported "
+                 "serial=0x%04x vendor=0x%04x orig=0x%08x",
+                 conn_serial, orig_vendor, orig_serial);
+        *resp_len = cm_err(resp, resp_cap, service,
+                           CIP_EXT_NULL_FO_NOT_SUPPORTED, conn_serial,
+                           orig_vendor, orig_serial, 0);
+        return 0;
+    }
     if (o2t_type == 1u || o2t_type == 3u) {
         LOG_WARN("ethernetip",
                  "Forward Open rejected: O->T connection type %u "

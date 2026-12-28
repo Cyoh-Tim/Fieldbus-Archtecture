@@ -353,8 +353,8 @@ int main(void)
     /* Scanner-style 16-bit NCP: P2P, scheduled, fixed, size 8 and 6. */
     test_logix_o2t_run_idle(0, 0x4808, 0x4806,
                             "standard FO O->T data+6 (NCP 0x4808)");
-    /* Size field alone, the way a harness that omits NCP flag bits encodes it. */
-    test_logix_o2t_run_idle(0, 8, 6, "standard FO O->T size word 8");
+    /* P2P 16-bit NCP without scheduled priority bits (0x4000 | size). */
+    test_logix_o2t_run_idle(0, 0x4008, 0x4006, "standard FO O->T P2P size 8 (NCP 0x4008)");
     /* Large Forward Open: size in the low 16 bits of the 32-bit NCP. */
     test_logix_o2t_run_idle(1, 0x48000008u, 0x48000006u,
                             "large FO O->T data+6");
