@@ -124,7 +124,7 @@
 | 94 | A20261025-1 | EIP TCP 응답 `send` 에 `MSG_NOSIGNAL` 이 없고 SIGPIPE 무시도 없어, 요청을 몰아 보내고 닫은 피어 하나가 데몬을 죽인다 (인증 불필요) | `stacks/ethernetip/`, `tests/` | A20261025-1 | 2026-10-25 일요일 감사 (opus), 보고서 [audits/20261025-eip-adapter-originator.md](audits/20261025-eip-adapter-originator.md). 근거 OpENer `generic_networkhandler.c:889-892`, EIPScanner `SO_NOSIGPIPE`, 저장소 Modbus·SLMP 는 이미 `MSG_NOSIGNAL`. 보안. **우선 (담당자 결정 2026-10-26): 순번보다 먼저 발행 (#162)** |
 | 95 | A20261025-2 | EIP Originator 가 2 s 타임아웃 뒤 늦게 온 이전 응답을 다음 요청의 응답으로 받음 (Sender Context·서비스 미대조) | `stacks/ethernetip/`, `tests/` | A20261025-2 | 같은 보고서. 큐 96 과 같은 함수 — 한 PR 에서 두 표시 함께 삭제 허용 |
 | 96 | A20261025-3 | EIP Originator 가 대상의 TCP 종료를 감지·재연결하지 않고 health 는 connected 로 남음 | `stacks/ethernetip/`, `tests/` | A20261025-3 | 같은 보고서. 큐 95 와 같은 PR 허용, 큐 94 (SIGPIPE) 이후가 좋다. **완료 (2026-12-10):** 큐 95 PR #286 에서 함께 고쳐 `A20261025-3` 표시 삭제·완료 조건 확인 (검증 코멘트). 이슈를 따로 내지 않는다 |
-| 97 | A20261025-4 | EIP 어댑터가 `length` 생략 숫자 포인트를 1바이트로, `data_type` 생략 포인트를 무변환으로 다룸 (uint16 300 → `01 00`) | `adapters/ethernetip/`, `tests/` | A20261025-4 ×4 | 같은 보고서. 기본 = data_type 크기·LE (CIP UINT/DINT, T0 A안). PN 어댑터 같은 패턴은 범위 밖 |
+| 97 | A20261025-4 | EIP 어댑터가 `length` 생략 숫자 포인트를 1바이트로, `data_type` 생략 포인트를 무변환으로 다룸 (uint16 300 → `01 00`) | `adapters/ethernetip/`, `tests/` | A20261025-4 ×4 | 같은 보고서. 기본 = data_type 크기·LE (CIP UINT/DINT, T0 A안). PN 어댑터 같은 패턴은 범위 밖. v0.3.0 게이트 (담당자 결정 2026-12-28) |
 | 98 | A20261025-5 | EIP Originator TCP connect 가 블로킹·타임아웃 없음 — 응답 없는 대상이면 `fb_open` 이 ~130 s 막힘 | `stacks/ethernetip/`, `tests/` | A20261025-5 | 같은 보고서. 근거 EIPScanner `TCPSocket.cpp` (non-blocking + 타임아웃), pycomm3 5 s. Modbus T9-5 와 같은 방식 |
 | 99 | A20261028-1 | EIP TCP·TLS 응답의 짧은 `send`·`EAGAIN`·`SSL_ERROR_WANT_WRITE` 를 성공으로 보고 나머지를 버림 — 스캐너가 잠시 안 읽으면 응답이 빠지고 잘린 프레임으로 스트림 경계가 깨짐 (연결 유지) | `stacks/ethernetip/`, `tests/` | A20261028-1 | 출처 #164 "발견한 다른 문제", 보고서 [audits/20261028-eip-partial-send.md](audits/20261028-eip-partial-send.md). 근거 OpENer (accept 소켓 blocking). Modbus T9-8 (큐 52) 과 같은 기준 |
 | 100 | A20261101-1 | PN DCP Set IPParameter 가 IP suite 유효성을 보지 않음 (비연속 넷마스크·멀티캐스트·루프백·브로드캐스트·다른 서브넷 게이트웨이도 BlockError 0 으로 적용). 길이도 정확히 12 만 | `stacks/profinet/`, `tests/` | A20261101-1 ×6 | 출처 12단계 일요일 감사 (opus), 보고서 [audits/20261101-pn-dcp-lldp-snmp.md](audits/20261101-pn-dcp-lldp-snmp.md). 근거 p-net `pf_cmina_is_ipsuite_valid` → 0x03. 0.0.0.0 (IP 지우기) 은 유효 |
@@ -163,7 +163,7 @@
 | 133 | A20261116-1 | Modbus 클라이언트 요청 송신 `send_all` 이 `EAGAIN` 이면 연결을 버림 (non-blocking 소켓) (낮음) | `stacks/modbus/`, `tests/` | 없음 | 출처 #214 "발견한 다른 문제". 보고서 [audits/20261116-modbus-client-send-eagain.md](audits/20261116-modbus-client-send-eagain.md). 큐 132 (클라이언트 TCP_NODELAY) 와 같은 PR 로 해도 됨 |
 | 134 | A20261116-2 | 자동 등록 단위 테스트에 프로토콜 라벨 (`modbus` 등) 이 없어 `ctest -L <프로토콜>` 에 안 잡힘. 붙이려면 mock-flow 가 그 라벨로 CTT 만 고르는 방식을 함께 고쳐야 함 (낮음) | `examples/run_mock_flow.sh`, `CMakeLists.txt` (`fb_add_item_tests` 라벨만) | 없음 | 담당자 결정 (2026-11-16). 보고서 [audits/20261116-owner-decisions.md](audits/20261116-owner-decisions.md) "후속". `CMakeLists.txt` 의 이 부분 변경은 담당자 승인 범위 |
 | 135 | A20261121-1 | 주기 지터 장시간 측정 스크립트 — 부하 시나리오(idle·cpu·net·io·vm·mix) 실행기 + pcap 프레임 간격 분석기 (PREEMPT_RT 없는 A코어 근거 기록) | `tools/jitter/` | 없음 | 담당자 결정 (2026-11-21). 절차·범위 [audits/20261121-cycle-jitter-procedure.md](audits/20261121-cycle-jitter-procedure.md) 7장. 마감 놓침·지터 요약 로그 집계는 T7 (큐 57) 이후. 새 C 실행 파일·`CMakeLists.txt` 변경 없음. 우선순위: 다음 릴리스 (v0.2.0 게이트 밖, 담당자 결정 2026-11-21). 그 릴리스의 `CHANGELOG.md` 에 측정 결과 표를 넣는다 (절차 문서 8장 양식, 담당자 결정 2026-11-21) |
-| 136 | A20261122-1 | 코어가 uint64/int64 포인트 값을 double 로 거쳐 바꿈 — 2^53 초과 반올림, `INT64_MAX`·`UINT64_MAX` 쓰기가 `80 00…00` 으로 나가는데 `FB_OK` | `core/`, `tests/` | 없음 | 보고서 [audits/20261122-core.md](audits/20261122-core.md). 좁은 정수 범위 밖 규칙(확인 필요 1)은 담당자 결정 |
+| 136 | A20261122-1 | 코어가 uint64/int64 포인트 값을 double 로 거쳐 바꿈 — 2^53 초과 반올림, `INT64_MAX`·`UINT64_MAX` 쓰기가 `80 00…00` 으로 나가는데 `FB_OK` | `core/`, `tests/` | 없음 | 보고서 [audits/20261122-core.md](audits/20261122-core.md). 좁은 정수 범위 밖 규칙(확인 필요 1)은 담당자 결정. v0.3.0 게이트 (담당자 결정 2026-12-28) |
 | 137 | A20261122-2 | 코어 포인트 메타가 256개 초과·63자 초과 이름을 로그 없이 버리거나 잘라, EIP 설정에서 그 포인트를 앱이 못 씀 (NOENT/IO/INVAL) | `core/`, `tests/` | 없음 | 보고서 [audits/20261122-core.md](audits/20261122-core.md). 담당자 결정 (2026-11-22): (a) 동적 배열로 받는다, 63자 초과 이름은 `FB_ERR_CONFIG` ([audits/20261122-owner-decisions.md](audits/20261122-owner-decisions.md)) |
 | 138 | A20261122-3 | Modbus 서버 bind 실패 시 `fb_open`/`fb_reload` 가 `FB_ERR_PERM` (계약상 connect 실패는 `FB_ERR_IO`) | `core/`, `tests/` | 없음 | 보고서 [audits/20261122-core.md](audits/20261122-core.md) |
 | 139 | A20261122-4 | `fb_reload` 가 unlock 뒤 `rt->generation`·`rt->session` 을 읽어 로그 (TSan 데이터 레이스) (낮음) | `core/`, `tests/` | 없음 | 보고서 [audits/20261122-core.md](audits/20261122-core.md). `thread_stop` 레이스는 큐 74 |
@@ -180,12 +180,12 @@
 | 150 | A20261207-1 | EIP LLDP TTL 을 `uint16×uint16` 을 `int` 로 곱해 signed overflow (UB), 65535 초과 시 TTL 잘림 — CIP Set_Attribute_Single 0x109 Attr 2/3 로 원격에서 설정 가능, `fuzz` job 확률적 FAIL (높음) | `stacks/ethernetip/`, `tests/` | 없음 | 출처 #274 제안, 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md) |
 | 151 | A20261207-2 | EIP·PN 입문서 낡은 서술 4곳 — `ethernetip.md` 5.7 Forward Close IP 검사 없음·6.7 "없어도 성공", `profinet.md` 0.5·0.11 기본 MAC (#272·#275 뒤) | `docs/` | 없음 | 출처 #272 발견 1·2, #275 발견 2. 보고서 [audits/20261207-proposals.md](audits/20261207-proposals.md). 문서만. 추가 (2026-12-15): #289 뒤 `ethernetip.md` 1231-1234 (경로 해석)·1622-1624 (Input/Listen Only·멀티캐스트)·2243·2275 도 함께 ([audits/20261215-proposals.md](audits/20261215-proposals.md)). 추가 (2026-12-18, #308 제안): `ethernetip.md` 898·901·1968 의 Sockaddr 0x8001 서술 ([audits/20261218-proposals.md](audits/20261218-proposals.md)). 추가 (2026-12-19, #312 제안): `ethernetip.md` 1172-1173·1534·2335-2337·2345-2350·2721 의 Class 1 크기 서술 (bare Assembly 크기 수락, CTT 기본 크기) ([audits/20261219-proposals.md](audits/20261219-proposals.md)). 추가 (2026-12-20, #314 제안): `ethernetip.md` 2173 `rpi_us` 행의 `cycle_ms×1000` 하한·경고 ([audits/20261220-proposals.md](audits/20261220-proposals.md)). 추가 (2026-12-21, #317 제안): `ethernetip_soc.md` 26·45 의 0x5E 서술, `ethernetip.md` 589 Port attr 1 ([audits/20261221-proposals.md](audits/20261221-proposals.md)) |
 | 152 | A20261212-1 | `fuzz_pn_eth` O→T 주입이 CycleCounter 를 늘 1 로 보내 #290 뒤 두 번째 입력부터 O→T 소비 경로에 닿지 않음 (낮음) | `tests/` | 없음 | 출처 #290 "발견한 다른 문제". 보고서 [audits/20261212-proposals.md](audits/20261212-proposals.md). `tests/fuzz/fuzz_pn_eth.c` 만 |
-| 153 | A20261213-1 | Modbus 서버 이벤트 루프가 응답을 읽지 않는 마스터 하나로 CPU 를 다 씀 (tx 꼬리가 남아도 POLLIN 대기, #269 회귀) (중간) | `stacks/modbus/`, `tests/` | A20261213-1 | 2026-12-13 감사 (opus). 보고서 [audits/20261213-modbus.md](audits/20261213-modbus.md). 오라클 `test_modbus_audit_20261213.py` |
+| 153 | A20261213-1 | Modbus 서버 이벤트 루프가 응답을 읽지 않는 마스터 하나로 CPU 를 다 씀 (tx 꼬리가 남아도 POLLIN 대기, #269 회귀) (중간) | `stacks/modbus/`, `tests/` | A20261213-1 | 2026-12-13 감사 (opus). 보고서 [audits/20261213-modbus.md](audits/20261213-modbus.md). 오라클 `test_modbus_audit_20261213.py`. v0.3.0 게이트 (담당자 결정 2026-12-28) |
 | 154 | A20261213-2 | Modbus 클라이언트가 PDU 주소 10000 이상을 읽지도 쓰지도 못함 (미러 범위 `MB_MAP_REGS_MAX`, SunSpec 40000 불가) (중간) | `stacks/modbus/`, `tests/` (필요하면 `adapters/modbus/`) | A20261213-2 | 같은 보고서. SLMP 큐 71·72 와 같은 유형 |
 | 155 | A20261213-3 | Modbus 클라이언트 응답 대기가 recv 조각마다 timeout 으로 다시 걸림 (1바이트씩 흘리는 서버에 수 초, `rt->mu` 보유) (낮음) | `stacks/modbus/`, `tests/` | A20261213-3 | 같은 보고서. 근거 pymodbus `sync_get_response` 전체 deadline |
 | 156 | A20261213-4 | Modbus 클라이언트 `unit_id` 0 을 1 로, 256 이상을 잘라 보냄 (0 은 그대로, 0..255 밖은 fb_open 실패) (중간) | `stacks/modbus/`, `tests/` | A20261213-4 ×2 | 같은 보고서. 어댑터 범위 거부는 `[Claude 확인 요청]` 으로 |
 | 157 | A20261213-5 | Modbus 클라이언트가 FC 1바이트뿐인 쓰기 응답 (FC05/06/15/16) 을 성공으로 받음 (낮음) | `stacks/modbus/`, `tests/` | A20261213-5 ×4 | 같은 보고서. #244 (A20261004-2) 의 쓰기 쪽 짝 |
-| 158 | A20261213-6 | SLMP 비트필드 포인트 (`bit_count ≤ 8`) 의 `data_type` 이 2바이트 이상이면 바이트 위치가 어긋남 (u16 읽기 `03 00`, 쓰기 시 필드에 0) (중간) | `adapters/slmp/`, `tests/` | 없음 | 출처 #293 "발견한 다른 문제" (검증 담당 재현). 보고서 [audits/20261213-modbus.md](audits/20261213-modbus.md). Modbus T9-2 와 같은 유형 |
+| 158 | A20261213-6 | SLMP 비트필드 포인트 (`bit_count ≤ 8`) 의 `data_type` 이 2바이트 이상이면 바이트 위치가 어긋남 (u16 읽기 `03 00`, 쓰기 시 필드에 0) (중간) | `adapters/slmp/`, `tests/` | 없음 | 출처 #293 "발견한 다른 문제" (검증 담당 재현). 보고서 [audits/20261213-modbus.md](audits/20261213-modbus.md). Modbus T9-2 와 같은 유형. v0.3.0 게이트 (담당자 결정 2026-12-28) |
 | 159 | A20261214-1 | SLMP 입문서가 #296 이전 비트 단위 상한을 적음 (11.3 "3840점 넘으면 C051", 11.4 "프레임 최대 2048B", 부록 D-1 "1920바이트") | `docs/` | 없음 | 출처 #296 "발견한 다른 문제" 2. 보고서 [audits/20261214-proposals.md](audits/20261214-proposals.md). 문서만. 추가 (2026-12-15, #299 제안): `slmp.md` 309·953-959·1447·1468 의 사이클 구동 서술도 함께 ([audits/20261215-proposals.md](audits/20261215-proposals.md)). 추가 (2026-12-16, #303 제안): `slmp.md` 1517·1854 의 `timeout_ms` 설명 ([audits/20261216-proposals.md](audits/20261216-proposals.md)) |
 | 160 | A20261216-1 | SLMP 클라이언트 응답 대기가 recv 조각마다 `resp_timeout_ms` 로 다시 걸림 (조각으로 흘리는 상대에 5 s 대기가 6~9 s 이상, 헤더·본문 따로) (낮음) | `stacks/slmp/`, `tests/` | A20261216-1 | 출처 #303 "발견한 다른 문제" 1 (검증 담당 재현). 보고서 [audits/20261216-proposals.md](audits/20261216-proposals.md). 근거 pymodbus `sync_get_response` 전체 deadline. Modbus 큐 155 와 같은 유형 |
 | 161 | A20261220-2 | SLMP `map_bits` 가 음수면 비트 슬롯 워드 수가 `uint32` 로 넘쳐 0 워드 — 원격 비트 요청이 할당 밖 힙을 읽고 씀 (서버·클라이언트 캐시, ASan heap-buffer-overflow) (중간) | `stacks/slmp/`, `tests/` | A20261220-2 | 2026-12-20 감사 (opus). 보고서 [audits/20261220-slmp.md](audits/20261220-slmp.md). 큐 126 (`head + quantity` 넘침) 과 원인이 다르다. 어댑터의 음수 거절은 `[Claude 확인 요청]` 으로 |
@@ -198,8 +198,16 @@
 | 168 | A20261227-4 | EIP 멀티캐스트 T→O 가 `bind_ip` 0.0.0.0 이면 Forward Open 이 들어온 NIC 가 아니라 기본 경로 NIC 로 나감 (NIC 2개에서 스캐너가 데이터를 못 받음) (중간) | `stacks/ethernetip/`, `tests/` | A20261227-4 (root) | 같은 보고서. 근거 OpENer `IP_MULTICAST_IF`. #289 후속. 오라클은 root + netns 가 필요해 권한이 없으면 건너뛴다 — 검증 담당이 확인 |
 | 169 | A20261227-5 | EIP 소유권 없는 Input Only 연결의 구성 데이터가 열린 Exclusive Owner 의 구성을 덮어씀 (`0x01/0x0106` 이어야) (중간) | `stacks/ethernetip/`, `tests/` | A20261227-5 | 같은 보고서. 근거 OpENer `HandleConfigData`. 어댑터는 config 크기가 1 이라 지금은 스택 직접 사용에만 해당 |
 | 170 | A20261227-6 | EIP TLS 포트가 `bind_ip` 를 무시하고 모든 인터페이스에서 들음 (중간) | `stacks/ethernetip/`, `tests/` | A20261227-6 | 같은 보고서. 근거 `eip_stack.h` `bind_ip` 계약. 큐 165 와 한 PR 이어도 된다 |
+| 171 | A20261228-1 | PN 이더넷 수신이 모든 EtherType 을 받으면서 poll 당 16 프레임뿐이라, 무관한 트래픽이 많으면 (장치의 TCP 수신 40 Mbit/s 포함) O→T 가 밀려 AR 이 끊김. RPC 도 poll 당 1개 (높음) | `stacks/profinet/`, `tests/` | A20261228-1 (root) | 릴리스 전 풀 점검 (opus, 검증 담당 재현). 보고서 [audits/20261228-release-check.md](audits/20261228-release-check.md). 게이트 (담당자 결정 2026-12-28). 근거 p-net `pnal_eth.c`. 오라클은 root + netns 필요 |
+| 172 | A20261228-2 | Modbus 시작 주소를 16비트로 잘라 다른 레지스터를 읽고 씀 (`440001` → 6784, 음수 → 0), `port` 범위도 미검사 (높음) | `adapters/modbus/`, `tests/` | A20261228-2 ×3 | 같은 보고서. 게이트 (담당자 결정 2026-12-28). 근거 V1.1b3 4.4, 입문서 4.2. 큐 90 의 Modbus 쪽 짝. **큐 154 보다 먼저** |
+| 173 | A20261228-3 | Modbus 클라이언트가 예외 응답·연결 끊김에도 `fb_read` 를 `FB_OK` 와 옛 값 (또는 0) 으로 돌려줌 — SLMP 는 `FB_ERR_IO` (높음) | `adapters/modbus/`, `tests/`, `docs/app_api.md`, `docs/modbus_stack.md` | A20261228-3 ×2 | 같은 보고서. 게이트 (담당자 결정 2026-12-28). 2026-12-13 "확인 필요 2" 확정. 큐 172 와 같은 파일 |
+| 174 | A20261228-4 | Modbus·SLMP 서버가 한 연결의 수신을 상한 없이 처리해, 계속 보내는 연결 하나가 다른 클라이언트와 앱 API 를 멈춤 (높음) | `stacks/modbus/`, `stacks/slmp/`, `tests/` | A20261228-4 ×2 | 같은 보고서. 게이트 (담당자 결정 2026-12-28). 큐 166 (EIP) 과 같은 유형. 큐 153 과 한 PR 이어도 된다 (그때 표시 함께 삭제 허용) |
+| 175 | A20261228-5 | 코어 사이클 스레드가 런타임 잠금을 놓자마자 다시 잡아 앱의 `fb_read`·`fb_stop` 이 수십 초까지 못 들어감 (정상 PLC, 기본 폴링에서 31.6 s 관측) (높음) | `core/`, `tests/` | A20261228-5 | 같은 보고서. 게이트 (담당자 결정 2026-12-28). `core/` 변경이라 병합은 담당자. 8 ms 지터 회귀 수치를 PR 에 적는다. 우회: `poll_interval_ms` |
 
 ## v0.2.0 릴리스 게이트
+
+> **이 게이트가 끝나면 다는 태그는 `v0.3.0` 이다 (담당자 결정 2026-12-28).** `v0.2.0` 은 2026-09-29 스냅샷 (`93ce7ec`) 이 이미 쓰고 있다. 절 이름은 다른 문서가
+> 참조하므로 그대로 둔다. 근거 [audits/20261228-release-check.md](audits/20261228-release-check.md). 새 행이 기준에 들어도 자동으로 더하지 않고 담당자에게 먼저 묻는다.
 
 담당자 결정 (2026-11-10, [audits/20261110-owner-decisions.md](audits/20261110-owner-decisions.md) 결정 1): 아래 행이 모두 끝나면 v0.2.0 을 태그한다.
 나머지 행은 v0.3 이후. 분류는 검증 담당이 하고, 새 행이 기준에 들면 검증 담당이 더한다. 빼는 것은 담당자가 정한다.
@@ -232,8 +240,17 @@
 | 165 | A20261227-1 | b | EIP TLS 한 접속의 실패가 다른 TLS 접속을 끊음 (인증 전 원격 DoS) |
 | 166 | A20261227-2 | b | EIP TCP 연결 하나가 poll 을 독점해 I/O·워치독 정지 |
 | 167 | A20261227-3 | b | EIP 길이 0 UDP 데이터그램이 O→T 를 밀어냄 |
+| 97 | A20261025-4 | c | EIP `length` 생략 숫자 포인트를 1바이트로 (300 → 1) |
+| 136 | A20261122-1 | c | uint64/int64 를 double 로 거쳐 틀린 값을 `FB_OK` 로 |
+| 153 | A20261213-1 | b | Modbus 서버가 응답을 읽지 않는 연결 하나로 CPU 100% |
+| 158 | A20261213-6 | c | SLMP 비트필드 바이트 위치 (3 → 768) |
+| 171 | A20261228-1 | b | PN 무관한 트래픽으로 AR 끊김 |
+| 172 | A20261228-2 | c | Modbus 주소 절단 — 다른 레지스터 읽기·쓰기 |
+| 173 | A20261228-3 | c | Modbus 클라이언트 통신 실패를 `FB_OK` 로 |
+| 174 | A20261228-4 | b | Modbus·SLMP 서버 연결 하나의 독점 |
+| 175 | A20261228-5 | b | 앱 API 가 사이클 스레드에 굶음 |
 
-(2026-11-15 기준 19행 — 11-12 큐 121, 11-15 큐 127·128 추가. 46 은 #195 로 끝남. 2026-11-29 큐 143–145 추가 (보안 감사). 2026-12-27 기존 22행 모두 완료, 큐 165–167 추가 (#335 검증, EIP 스택 감사).
+(2026-11-15 기준 19행 — 11-12 큐 121, 11-15 큐 127·128 추가. 46 은 #195 로 끝남. 2026-11-29 큐 143–145 추가 (보안 감사). 2026-12-27 기존 22행 모두 완료, 큐 165–167 추가 (#335 검증, EIP 스택 감사). 2026-12-28 큐 97·136·153·158·171–175 추가 (릴리스 전 풀 점검, 담당자 결정).
 이슈 발행 순서: 2026-12-01 부터 이 표의 행은 운영 규칙의 "우선 행" 으로 나머지 행보다 먼저 발행한다.)
 
 ## 이슈 본문 템플릿
