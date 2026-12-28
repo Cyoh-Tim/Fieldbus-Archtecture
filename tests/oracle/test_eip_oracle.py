@@ -1515,8 +1515,6 @@ def _len_omitted_cfg():
     return cfg
 
 
-@known_defect("A20261025-4", "length 를 생략한 숫자 포인트를 1바이트로 다루고(앞 BE 바이트만 씀), data_type 을 생략한 포인트는 "
-              "코어가 uint16 BE 로 넘겨도 LE 로 바꾸지 않는다. CIP UINT/DINT 는 2/4 바이트 LE")
 @pytest.mark.parametrize("name,typ,value,off,wire", [
     ("u16_nolen", "u32", 300, 48, struct.pack("<H", 300)),
     ("i32_nolen", "i32", -2, 52, struct.pack("<i", -2)),
@@ -1532,7 +1530,6 @@ def test_numeric_point_defaults_on_wire(tmp_path, name, typ, value, off, wire):
     assert raw[off:off + len(wire)] == wire, raw[off:off + len(wire)].hex(" ")
 
 
-@known_defect("A20261025-4", "length 를 생략한 uint16 출력 포인트를 1바이트만 읽는다 (스캐너가 쓴 300 → 앱 44)")
 def test_numeric_point_without_length_read_from_scanner(tmp_path):
     d = FbApiDut(_len_omitted_cfg(), tmp_path)
     try:
