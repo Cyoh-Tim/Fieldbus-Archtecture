@@ -1299,8 +1299,6 @@ def null_forward_open(serial: int) -> bytes:
     return bytes([0x54, 0x02, 0x20, 0x06, 0x24, 0x01]) + body
 
 
-@known_defect("A20261018-6", "Null Forward Open(NCP 형식 둘 다 Null)을 실제 Exclusive Owner 연결로 수락해, 뒤이은 정상 FO 가 "
-              "0x0106 으로 막힌다. 사양·OpENer 는 0x01/0x0132 (또는 데이터 연결 없이 구성만)")
 def test_null_forward_open_does_not_take_exclusive_owner(sess):
     rsp = sess.cip(null_forward_open(next(_serial)))
     if rsp[2] != 0x00:

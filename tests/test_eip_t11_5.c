@@ -31,6 +31,7 @@
 #define EXT_CONN_NOT_FOUND 0x0107
 #define EXT_INVALID_O2T_TYPE 0x0123
 #define EXT_INVALID_T2O_TYPE 0x0124
+#define EXT_NULL_FO_NOT_SUPPORTED 0x0132
 
 #ifndef T11_5_EDS_PATH
 #define T11_5_EDS_PATH "stacks/ethernetip/eds/FieldbusSensor.eds"
@@ -314,12 +315,10 @@ static void test_second_owner_rejected(int large)
     /* O→T = output + seq = 6, T→O = input + seq = 10. P2P, as the oracle. */
     uint32_t o2t_ncp = large ? (uint32_t)ncp_p2p(6) : ncp_p2p(6);
     uint32_t t2o_ncp = large ? (uint32_t)ncp_p2p(10) : ncp_p2p(10);
-    /* Large Forward Open connection type is bits 29-30. This pattern
-     * leaves those bits 0 (Null), which is still accepted.
-     */
+    /* Large Forward Open connection type is bits 29-30 (P2P = 2). */
     if (large) {
-        o2t_ncp = (0x2u << 20) | (0x2u << 17) | 6u;
-        t2o_ncp = (0x2u << 20) | (0x2u << 17) | 10u;
+        o2t_ncp = (0x2u << 29) | (0x2u << 20) | (0x2u << 17) | 6u;
+        t2o_ncp = (0x2u << 29) | (0x2u << 20) | (0x2u << 17) | 10u;
     }
     uint8_t cip[64];
     size_t n = forward_open(s, sess, large, 0x1001, ORIG_SERIAL, o2t_ncp,
@@ -377,9 +376,7 @@ static void test_second_owner_rejected(int large)
     eip_stack_destroy(s);
 }
 
-/* CTT writes the connection size with type bits left 0. That is still an
- * Exclusive Owner when the path consumes the output assembly.
- */
+/* Size-only (Null connection type) FO is rejected with 0x01/0x0132 and does not occupy an EO slot. */
 static void test_size_only_ncp_second_owner(void)
 {
     eip_stack_t *s = make_stack();
@@ -391,11 +388,13 @@ static void test_size_only_ncp_second_owner(void)
     uint8_t cip[64];
     size_t n = forward_open(s, sess, 0, 0x2001, ORIG_SERIAL, 6, 10, cip,
                             sizeof(cip));
-    expect(n >= 4 && cip[2] == 0x00, "size-only first EO succeeds");
-    n = forward_open(s, sess, 0, 0x2002, ORIG_SERIAL, 6, 10, cip, sizeof(cip));
-    expect_cm_fail(cip, n, 0xD4, EXT_OWNERSHIP_CONFLICT, 0x2002, ORIG_SERIAL,
-                   "size-only second EO is 0x01/0x0106");
-    expect(eip_stack_class1_up(s) == 1, "size-only reject leaves class1 up");
+    expect_cm_fail(cip, n, 0xD4, EXT_NULL_FO_NOT_SUPPORTED, 0x2001, ORIG_SERIAL,
+                   "size-only FO is 0x01/0x0132");
+    expect(eip_stack_class1_up(s) == 0, "size-only reject leaves class1 down");
+    n = forward_open(s, sess, 0, 0x2002, ORIG_SERIAL, ncp_p2p(6), ncp_p2p(10),
+                     cip, sizeof(cip));
+    expect(n >= 4 && cip[2] == 0x00, "normal EO succeeds after rejected size-only FO");
+    expect(eip_stack_class1_up(s) == 1, "class1 up after normal EO");
     eip_stack_destroy(s);
 }
 
@@ -431,7 +430,7 @@ static void test_connection_type(int large)
         {2, 3, EXT_INVALID_T2O_TYPE, "T->O reserved is 0x01/0x0124"},
         {1, 2, EXT_INVALID_O2T_TYPE, "O->T multicast is 0x01/0x0123"},
         {3, 2, EXT_INVALID_O2T_TYPE, "O->T reserved is 0x01/0x0123"},
-        {0, 0, 0, "Null connection type is accepted"},
+        {0, 0, EXT_NULL_FO_NOT_SUPPORTED, "Null connection type is rejected with 0x0132"},
         {2, 2, 0, "P2P connection type is accepted"},
     };
     uint8_t cip[64];

@@ -369,13 +369,13 @@ static void test_bare_assembly_size_rejected(int large)
     }
 
     /* Size-only (type=0) bare assembly size must also be rejected. */
-    n = send_fo(s, sess, large, 0x2004, 4u, 10u, 101, cip, sizeof(cip));
+    n = send_fo(s, sess, large, 0x2004, 4u, t2o_ok, 101, cip, sizeof(cip));
     expect_size_rejected(cip, n, large, 0x2004, CIP_EXT_INVALID_O2T_SIZE,
                          "size-only O->T=asm(4) rejected");
     if (n >= 4 && cip[2] == 0x00) {
         forward_close(s, sess, 0x2004);
     }
-    n = send_fo(s, sess, large, 0x2005, 6u, 8u, 101, cip, sizeof(cip));
+    n = send_fo(s, sess, large, 0x2005, o2t_ok, 8u, 101, cip, sizeof(cip));
     expect_size_rejected(cip, n, large, 0x2005, CIP_EXT_INVALID_T2O_SIZE,
                          "size-only T->O=asm(8) rejected");
     if (n >= 4 && cip[2] == 0x00) {

@@ -662,11 +662,11 @@ static size_t eip_test_forward_open(eip_stack_t *s, uint32_t sess,
     fo[off++] = 0;
     eip_wr_le32(fo + off, req_rpi_us);
     off += 4;
-    eip_wr_le16(fo + off, 6); /* output 4 + 2B seq */
+    eip_wr_le16(fo + off, (uint16_t)(0x4000u | 6u)); /* output 4 + 2B seq (P2P) */
     off += 2;
     eip_wr_le32(fo + off, req_rpi_us);
     off += 4;
-    eip_wr_le16(fo + off, 10); /* input 8 + 2B seq */
+    eip_wr_le16(fo + off, (uint16_t)(0x4000u | 10u)); /* input 8 + 2B seq (P2P) */
     off += 2;
     fo[off++] = 0x01;
     fo[off++] = 4;

@@ -613,9 +613,9 @@ def cip_forward_open(
     fo.append(0)  # timeout multiplier
     fo += b"\x00\x00\x00"
     fo += le32(rpi_us)
-    fo += le16(o2t_size)
+    fo += le16(0x4000 | o2t_size)
     fo += le32(rpi_us)
-    fo += le16(t2o_size)
+    fo += le16(0x4000 | t2o_size)
     fo.append(0x01)  # class 1
     fo.append(4)  # path size words
     fo += bytes(

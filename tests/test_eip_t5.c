@@ -123,19 +123,19 @@ static size_t build_fo(uint8_t *fo, int large, uint16_t serial, uint32_t o2t_rpi
     eip_wr_le32(fo + off, o2t_rpi);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, 6); /* output 4 + sequence */
+        eip_wr_le32(fo + off, 0x40000000u | 6u); /* output 4 + sequence */
         off += 4;
     } else {
-        eip_wr_le16(fo + off, 6);
+        eip_wr_le16(fo + off, 0x4000u | 6u);
         off += 2;
     }
     eip_wr_le32(fo + off, t2o_rpi);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, 10); /* input 8 + sequence */
+        eip_wr_le32(fo + off, 0x40000000u | 10u); /* input 8 + sequence */
         off += 4;
     } else {
-        eip_wr_le16(fo + off, 10);
+        eip_wr_le16(fo + off, 0x4000u | 10u);
         off += 2;
     }
     fo[off++] = 0x01;

@@ -125,19 +125,23 @@ static size_t build_fo(uint8_t *fo, int large, uint16_t serial, uint32_t o2t_ncp
     eip_wr_le32(fo + off, 20000);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, o2t_ncp);
+        uint32_t ncp = (o2t_ncp & (3u << 29)) ? o2t_ncp : (0x40000000u | o2t_ncp);
+        eip_wr_le32(fo + off, ncp);
         off += 4;
     } else {
-        eip_wr_le16(fo + off, (uint16_t)o2t_ncp);
+        uint16_t ncp = (o2t_ncp & 0x6000u) ? (uint16_t)o2t_ncp : (uint16_t)(0x4000u | o2t_ncp);
+        eip_wr_le16(fo + off, ncp);
         off += 2;
     }
     eip_wr_le32(fo + off, 20000);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, t2o_ncp);
+        uint32_t ncp = (t2o_ncp & (3u << 29)) ? t2o_ncp : (0x40000000u | t2o_ncp);
+        eip_wr_le32(fo + off, ncp);
         off += 4;
     } else {
-        eip_wr_le16(fo + off, (uint16_t)t2o_ncp);
+        uint16_t ncp = (t2o_ncp & 0x6000u) ? (uint16_t)t2o_ncp : (uint16_t)(0x4000u | t2o_ncp);
+        eip_wr_le16(fo + off, ncp);
         off += 2;
     }
     fo[off++] = 0x01; /* class 1 cyclic */

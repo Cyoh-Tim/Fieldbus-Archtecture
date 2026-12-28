@@ -112,6 +112,7 @@
 #define CIP_EXT_CONFIG_DATA_SIZE         0x0126 /* data segment word count vs config assembly */
 #define CIP_EXT_INVALID_O2T_SIZE         0x0127 /* O->T size mismatch (e.g. heartbeat != 2) */
 #define CIP_EXT_INVALID_T2O_SIZE         0x0128 /* T->O size mismatch */
+#define CIP_EXT_NULL_FO_NOT_SUPPORTED    0x0132 /* Null Forward Open not supported */
 #define CIP_EXT_TIMEOUT_MULTIPLIER       0x0133 /* timeout multiplier 8..255 is reserved */
 #define CIP_EXT_MCAST_FV_MISMATCH        0x0135 /* multicast share Fixed/Var mismatch */
 #define CIP_EXT_MCAST_PRIO_MISMATCH      0x0136 /* multicast share Priority mismatch */

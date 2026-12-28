@@ -233,19 +233,19 @@ static int forward_open(fuzz_eip_t *st, int large, int hmac)
     eip_wr_le32(fo + off, 8000);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, FUZZ_IO_OUT + 2u);
+        eip_wr_le32(fo + off, (2u << 29) | (FUZZ_IO_OUT + 2u));
         off += 4;
     } else {
-        eip_wr_le16(fo + off, (uint16_t)(FUZZ_IO_OUT + 2u));
+        eip_wr_le16(fo + off, (uint16_t)((2u << 13) | (FUZZ_IO_OUT + 2u)));
         off += 2;
     }
     eip_wr_le32(fo + off, 8000);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, FUZZ_IO_IN + 2u);
+        eip_wr_le32(fo + off, (2u << 29) | (FUZZ_IO_IN + 2u));
         off += 4;
     } else {
-        eip_wr_le16(fo + off, (uint16_t)(FUZZ_IO_IN + 2u));
+        eip_wr_le16(fo + off, (uint16_t)((2u << 13) | (FUZZ_IO_IN + 2u)));
         off += 2;
     }
     fo[off++] = 0x01;

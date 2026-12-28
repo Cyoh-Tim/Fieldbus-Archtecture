@@ -184,12 +184,12 @@ static void test_assembly_rw_and_forward_open(void)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 8000);
     off += 4; /* O->T RPI */
-    eip_wr_le16(fo + off, 10);
-    off += 2; /* O->T params size */
+    eip_wr_le16(fo + off, 0x4000u | 10u);
+    off += 2; /* O->T params size (P2P) */
     eip_wr_le32(fo + off, 8000);
     off += 4; /* T->O RPI */
-    eip_wr_le16(fo + off, 34);
-    off += 2; /* T->O params size */
+    eip_wr_le16(fo + off, 0x4000u | 34u);
+    off += 2; /* T->O params size (P2P) */
     fo[off++] = 0x01; /* transport class 1 */
     off = fo_append_asm_path(fo, off, 100, 101, 150);
 
@@ -339,11 +339,11 @@ static void test_security_integrity(void)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 8000);
     off += 4;
-    eip_wr_le16(fo + off, 10);
+    eip_wr_le16(fo + off, 0x4000u | 10u);
     off += 2;
     eip_wr_le32(fo + off, 8000);
     off += 4;
-    eip_wr_le16(fo + off, 10);
+    eip_wr_le16(fo + off, 0x4000u | 10u);
     off += 2;
     fo[off++] = 1;
     off = fo_append_asm_path(fo, off, 100, 101, 150);
@@ -718,11 +718,11 @@ static void test_class1_watchdog_and_rt_stats(void)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 1000); /* O->T RPI = cfg.rpi_us */
     off += 4;
-    eip_wr_le16(fo + off, 10);
+    eip_wr_le16(fo + off, 0x4000u | 10u);
     off += 2;
     eip_wr_le32(fo + off, 1000);
     off += 4;
-    eip_wr_le16(fo + off, 10);
+    eip_wr_le16(fo + off, 0x4000u | 10u);
     off += 2;
     fo[off++] = 1;
     off = fo_append_asm_path(fo, off, EIP_ASM_CONFIG_DEFAULT,
@@ -978,11 +978,11 @@ static size_t build_std_fo(uint8_t *fo, uint16_t serial, uint32_t orig_serial,
     fo[off++] = 0;
     eip_wr_le32(fo + off, rpi);
     off += 4;
-    eip_wr_le16(fo + off, o2t);
+    eip_wr_le16(fo + off, (o2t & 0x6000u) ? o2t : (uint16_t)(0x4000u | o2t));
     off += 2;
     eip_wr_le32(fo + off, rpi);
     off += 4;
-    eip_wr_le16(fo + off, t2o);
+    eip_wr_le16(fo + off, (t2o & 0x6000u) ? t2o : (uint16_t)(0x4000u | t2o));
     off += 2;
     fo[off++] = 1;
     off = fo_append_asm_path(fo, off, 100, 101, in_asm);

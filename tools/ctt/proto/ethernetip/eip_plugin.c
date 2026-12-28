@@ -669,19 +669,31 @@ static size_t build_forward_open_body(uint8_t *fo, uint16_t serial,
     eip_wr_le32(fo + off, o2t_rpi);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, o2t_size);
+        uint32_t ncp = ((uint32_t)o2t_size & (3u << 29))
+                           ? (uint32_t)o2t_size
+                           : (0x40000000u | (uint32_t)o2t_size);
+        eip_wr_le32(fo + off, ncp);
         off += 4;
     } else {
-        eip_wr_le16(fo + off, o2t_size);
+        uint16_t ncp = (o2t_size & 0x6000u)
+                           ? o2t_size
+                           : (uint16_t)(0x4000u | o2t_size);
+        eip_wr_le16(fo + off, ncp);
         off += 2;
     }
     eip_wr_le32(fo + off, t2o_rpi);
     off += 4;
     if (large) {
-        eip_wr_le32(fo + off, t2o_size);
+        uint32_t ncp = ((uint32_t)t2o_size & (3u << 29))
+                           ? (uint32_t)t2o_size
+                           : (0x40000000u | (uint32_t)t2o_size);
+        eip_wr_le32(fo + off, ncp);
         off += 4;
     } else {
-        eip_wr_le16(fo + off, t2o_size);
+        uint16_t ncp = (t2o_size & 0x6000u)
+                           ? t2o_size
+                           : (uint16_t)(0x4000u | t2o_size);
+        eip_wr_le16(fo + off, ncp);
         off += 2;
     }
     fo[off++] = 0x01; /* transport class 1 */

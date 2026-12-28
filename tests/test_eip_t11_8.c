@@ -215,11 +215,11 @@ static size_t forward_open(eip_stack_t *s, uint32_t sess, uint16_t serial,
     fo[off++] = 0;
     eip_wr_le32(fo + off, 20000);
     off += 4;
-    eip_wr_le16(fo + off, 6); /* output 4 + sequence */
+    eip_wr_le16(fo + off, (uint16_t)(0x4000u | 6u)); /* output 4 + sequence */
     off += 2;
     eip_wr_le32(fo + off, 20000);
     off += 4;
-    eip_wr_le16(fo + off, 10); /* input 8 + sequence */
+    eip_wr_le16(fo + off, (uint16_t)(0x4000u | 10u)); /* input 8 + sequence */
     off += 2;
     fo[off++] = 0x01; /* client, cyclic, class 1 */
     fo[off++] = (uint8_t)(path_len / 2u);

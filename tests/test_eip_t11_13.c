@@ -115,11 +115,11 @@ static size_t build_fo(uint8_t *fo)
     fo[off++] = 0;
     eip_wr_le32(fo + off, 20000);
     off += 4;
-    eip_wr_le16(fo + off, 6);
+    eip_wr_le16(fo + off, (uint16_t)(0x4000u | 6u));
     off += 2;
     eip_wr_le32(fo + off, 20000);
     off += 4;
-    eip_wr_le16(fo + off, 10);
+    eip_wr_le16(fo + off, (uint16_t)(0x4000u | 10u));
     off += 2;
     fo[off++] = 0x01; /* class 1, cyclic */
     return append_path(fo, off);
