@@ -262,7 +262,6 @@ def _can_connect(ip, port):
         return False
 
 
-@known_defect("A20261227-6", "TLS 포트가 bind_ip 를 무시하고 모든 인터페이스에서 듣는다")
 def test_tls_port_listens_on_bind_ip_only(tmp_path):
     tls = free_port()
     d = FbApiDut(fbapi_cfg({"bind_ip": "127.0.0.2", "security_class": 2, "psk_hex": "11" * 32,

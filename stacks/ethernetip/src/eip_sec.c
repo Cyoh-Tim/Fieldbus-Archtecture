@@ -338,7 +338,8 @@ int eip_sec_tls_start(eip_stack_t *s)
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)s->cfg.secure_tcp_port);
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_addr.s_addr =
+        s->bind_ip_host ? htonl(s->bind_ip_host) : htonl(INADDR_ANY);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
         listen(fd, 8) < 0) {
         int e = errno;
@@ -516,9 +517,27 @@ static void tls_accept(eip_stack_t *s, int budget)
     }
 }
 
+static int tls_ssl_accept(SSL *ssl)
+{
+    ERR_clear_error();
+    return SSL_accept(ssl);
+}
+
+static int tls_ssl_read(SSL *ssl, void *buf, int num)
+{
+    ERR_clear_error();
+    return SSL_read(ssl, buf, num);
+}
+
+static int tls_ssl_write(SSL *ssl, const void *buf, int num)
+{
+    ERR_clear_error();
+    return SSL_write(ssl, buf, num);
+}
+
 static int tls_handshake(eip_stack_t *s, eip_tls_client_t *c)
 {
-    int n = SSL_accept(c->ssl);
+    int n = tls_ssl_accept(c->ssl);
     if (n == 1) {
         c->hs_done = 1;
         LOG_INFO("ethernetip", "%s: TLS session accepted",
@@ -537,7 +556,7 @@ static int tls_handshake(eip_stack_t *s, eip_tls_client_t *c)
 static int flush_tls_tx(eip_tls_client_t *c)
 {
     while (c->tx_off < c->tx_len) {
-        int w = SSL_write(c->ssl, c->tx + c->tx_off, (int)(c->tx_len - c->tx_off));
+        int w = tls_ssl_write(c->ssl, c->tx + c->tx_off, (int)(c->tx_len - c->tx_off));
         if (w <= 0) {
             int err = SSL_get_error(c->ssl, w);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
@@ -561,7 +580,7 @@ static int send_tls_response(eip_tls_client_t *c, const uint8_t *buf, size_t len
         return -1;
     }
     while (off < len) {
-        int w = SSL_write(c->ssl, buf + off, (int)(len - off));
+        int w = tls_ssl_write(c->ssl, buf + off, (int)(len - off));
         if (w <= 0) {
             int err = SSL_get_error(c->ssl, w);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
@@ -657,7 +676,7 @@ static int tls_service(eip_stack_t *s, eip_tls_client_t *c, int budget)
             return 1;
         }
 
-        int n = SSL_read(c->ssl, tmp, (int)sizeof(tmp));
+        int n = tls_ssl_read(c->ssl, tmp, (int)sizeof(tmp));
         if (n <= 0) {
             int err = SSL_get_error(c->ssl, n);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {

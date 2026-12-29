@@ -120,8 +120,6 @@ def _wrong_psk(d):
 
 # OpenSSL SSL_get_error(3): "the current thread's error queue must be empty before the TLS/SSL I/O operation is
 # attempted, or SSL_get_error() will not work reliably." 한 접속의 실패가 큐에 남으면 다음 접속의 WANT_READ 가 SSL_ERROR_SSL 로 읽힌다.
-@known_defect("A20261227-1", "TLS 접속 하나의 실패 (쓰레기 바이트·틀린 PSK) 가 OpenSSL 오류 큐에 남아, "
-              "같은 스레드가 처리하는 다른 정상 TLS 접속을 끊는다 (인증 전 원격 DoS)")
 @pytest.mark.parametrize("attack", [_garbage, _wrong_psk], ids=["garbage", "wrong-psk"])
 def test_bad_tls_peer_does_not_drop_others(tls_dut, attack):
     peer = tls_dut.connect()
