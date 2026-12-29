@@ -1,13 +1,14 @@
 /*
  * PROFINET oracle DUT for the veth lab tests (tests/oracle/test_pn_lab.py).
  *
- *   pn_oracle_lab <iface> <ipv4> [seconds]
+ *   pn_oracle_lab <iface> <ipv4> [seconds] [poll_us]
  *
  * Unlike pn_oracle_pipe (mock Ethernet), this runs the stack's real transport:
  * AF_PACKET on <iface> for DCP/LLDP/RTC1/alarms and UDP 34964 for DCE/RPC, so
  * it needs root (or CAP_NET_RAW) and <ipv4> configured on <iface>. Same device
  * shape as pn_oracle_pipe: station "oracle-dut", vendor 0xABCD, device 0x0001,
  * input/output 32 bytes, cycle 8 ms. The input image is 0x10 0x11 ... 0x2F.
+ * poll_us is the pn_stack_poll period (default 500; 8000 = product cycle_ms 8).
  * Prints "READY" on stdout once started. Not a product binary.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -32,7 +33,7 @@ static void on_sig(int sig)
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <iface> <ipv4> [seconds]\n", argv[0]);
+        fprintf(stderr, "usage: %s <iface> <ipv4> [seconds] [poll_us]\n", argv[0]);
         return 2;
     }
     struct in_addr a;
@@ -41,6 +42,8 @@ int main(int argc, char **argv)
         return 2;
     }
     const int seconds = argc > 3 ? atoi(argv[3]) : 10;
+    /* Poll period. 8000 is what the product daemon does with cycle_ms 8. */
+    const long poll_us = argc > 4 ? atol(argv[4]) : 500L;
 
     pn_cfg_t cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -71,7 +74,7 @@ int main(int argc, char **argv)
     printf("READY\n");
     fflush(stdout);
 
-    struct timespec start, now, nap = {0, 500000L};
+    struct timespec start, now, nap = {0, poll_us * 1000L};
     clock_gettime(CLOCK_MONOTONIC, &start);
     while (!g_stop) {
         pn_stack_poll(s);
