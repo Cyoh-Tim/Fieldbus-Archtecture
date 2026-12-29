@@ -692,6 +692,160 @@ static void test_scaled_32bit_read(const char *dir)
     fb_close(rt);
 }
 
+/*
+ * A20261122-1: scale 이 없는 uint64/int64 포인트는 double 을 거치지 않고
+ * 정확한 64비트 정수로 읽고 써야 한다 (2^53 초과 반올림 및 llround 범위 초과 방지).
+ */
+static const char *k_64bit_cfg =
+    "{\n"
+    "  \"protocol\": \"modbus_tcp\",\n"
+    "  \"device\": {\"name\": \"fb_api_64bit\", \"role\": \"server\"},\n"
+    "  \"cycle_ms\": 8,\n"
+    "  \"protocol_params\": {\n"
+    "    \"role\": \"server\", \"ip\": \"127.0.0.1\", \"port\": 15572,\n"
+    "    \"unit_id\": 1, \"max_clients\": 2, \"client_timeout_ms\": 100\n"
+    "  },\n"
+    "  \"points\": [\n"
+    "    {\"name\": \"u64_pt\", \"access\": \"read\",\n"
+    "     \"data_type\": \"uint64\",\n"
+    "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40100}}},\n"
+    "    {\"name\": \"i64_pt\", \"access\": \"read\",\n"
+    "     \"data_type\": \"int64\",\n"
+    "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40110}}}\n"
+    "  ]\n"
+    "}\n";
+
+static void test_64bit_int_read_write(const char *dir)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/u64_i64.json", dir);
+    expect(write_file(path, k_64bit_cfg) == 0, "write 64bit cfg");
+
+    fb_runtime_t *rt = NULL;
+    int rc = fb_open(path, &rt);
+    if (rc != FB_OK || !rt) {
+        fprintf(stderr, "FAIL: 64bit open rc=%d (%s)\n", rc, fb_strerror(rc));
+        g_fail = 1;
+        return;
+    }
+
+    /* 1. 01..EF 를 fb_write_bytes 하고 AUTO 로 읽으면 type==FB_TYPE_U64, v.u64==0x0123456789ABCDEF */
+    uint8_t raw[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF};
+    rc = fb_write_bytes(rt, "u64_pt", raw, sizeof(raw));
+    expect(rc == FB_OK, "write raw u64");
+
+    fb_value_t val;
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_AUTO;
+    rc = fb_read_point(rt, "u64_pt", &val);
+    expect(rc == FB_OK, "read auto u64");
+    expect(val.type == FB_TYPE_U64, "auto u64 type");
+    if (val.v.u64 != 0x0123456789ABCDEFULL) {
+        fprintf(stderr, "FAIL: auto u64 got 0x%016llx (want 0x0123456789ABCDEF)\n",
+                (unsigned long long)val.v.u64);
+        g_fail = 1;
+    }
+
+    /* 2. FF…FF 를 U64 로 읽으면 UINT64_MAX, 7F FF… 를 I64 로 읽으면 INT64_MAX */
+    uint8_t all_ones[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    rc = fb_write_bytes(rt, "u64_pt", all_ones, sizeof(all_ones));
+    expect(rc == FB_OK, "write all_ones u64");
+
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_U64;
+    rc = fb_read_point(rt, "u64_pt", &val);
+    expect(rc == FB_OK, "read u64 max");
+    if (val.v.u64 != UINT64_MAX) {
+        fprintf(stderr, "FAIL: u64 max got %llu (want %llu)\n",
+                (unsigned long long)val.v.u64, (unsigned long long)UINT64_MAX);
+        g_fail = 1;
+    }
+
+    uint8_t i64_max_bytes[8] = {0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    rc = fb_write_bytes(rt, "i64_pt", i64_max_bytes, sizeof(i64_max_bytes));
+    expect(rc == FB_OK, "write i64 max");
+
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_I64;
+    rc = fb_read_point(rt, "i64_pt", &val);
+    expect(rc == FB_OK, "read i64 max");
+    if (val.v.i64 != INT64_MAX) {
+        fprintf(stderr, "FAIL: i64 max got %lld (want %lld)\n",
+                (long long)val.v.i64, (long long)INT64_MAX);
+        g_fail = 1;
+    }
+
+    /* 3. U64 0x0123456789ABCDEF/UINT64_MAX, I64 INT64_MAX/INT64_MIN 을 쓴 뒤 fb_read_bytes 가 정확한 BE 8바이트 */
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_U64;
+    val.v.u64 = 0x0123456789ABCDEFULL;
+    rc = fb_write_point(rt, "u64_pt", &val);
+    expect(rc == FB_OK, "write u64 val");
+
+    uint8_t got_bytes[8];
+    size_t got_len = 0;
+    memset(got_bytes, 0, sizeof(got_bytes));
+    rc = fb_read_bytes(rt, "u64_pt", got_bytes, sizeof(got_bytes), &got_len);
+    expect(rc == FB_OK && got_len == 8, "read bytes u64 val");
+    if (memcmp(got_bytes, raw, 8) != 0) {
+        fprintf(stderr, "FAIL: bytes u64 val mismatch: got %02X %02X %02X %02X %02X %02X %02X %02X\n",
+                got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
+                got_bytes[4], got_bytes[5], got_bytes[6], got_bytes[7]);
+        g_fail = 1;
+    }
+
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_U64;
+    val.v.u64 = UINT64_MAX;
+    rc = fb_write_point(rt, "u64_pt", &val);
+    expect(rc == FB_OK, "write u64 UINT64_MAX");
+
+    memset(got_bytes, 0, sizeof(got_bytes));
+    rc = fb_read_bytes(rt, "u64_pt", got_bytes, sizeof(got_bytes), &got_len);
+    expect(rc == FB_OK && got_len == 8, "read bytes u64 UINT64_MAX");
+    if (memcmp(got_bytes, all_ones, 8) != 0) {
+        fprintf(stderr, "FAIL: bytes u64 UINT64_MAX mismatch: got %02X %02X %02X %02X %02X %02X %02X %02X\n",
+                got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
+                got_bytes[4], got_bytes[5], got_bytes[6], got_bytes[7]);
+        g_fail = 1;
+    }
+
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_I64;
+    val.v.i64 = INT64_MAX;
+    rc = fb_write_point(rt, "i64_pt", &val);
+    expect(rc == FB_OK, "write i64 INT64_MAX");
+
+    memset(got_bytes, 0, sizeof(got_bytes));
+    rc = fb_read_bytes(rt, "i64_pt", got_bytes, sizeof(got_bytes), &got_len);
+    expect(rc == FB_OK && got_len == 8, "read bytes i64 INT64_MAX");
+    if (memcmp(got_bytes, i64_max_bytes, 8) != 0) {
+        fprintf(stderr, "FAIL: bytes i64 INT64_MAX mismatch: got %02X %02X %02X %02X %02X %02X %02X %02X\n",
+                got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
+                got_bytes[4], got_bytes[5], got_bytes[6], got_bytes[7]);
+        g_fail = 1;
+    }
+
+    uint8_t i64_min_bytes[8] = {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_I64;
+    val.v.i64 = INT64_MIN;
+    rc = fb_write_point(rt, "i64_pt", &val);
+    expect(rc == FB_OK, "write i64 INT64_MIN");
+
+    memset(got_bytes, 0, sizeof(got_bytes));
+    rc = fb_read_bytes(rt, "i64_pt", got_bytes, sizeof(got_bytes), &got_len);
+    expect(rc == FB_OK && got_len == 8, "read bytes i64 INT64_MIN");
+    if (memcmp(got_bytes, i64_min_bytes, 8) != 0) {
+        fprintf(stderr, "FAIL: bytes i64 INT64_MIN mismatch: got %02X %02X %02X %02X %02X %02X %02X %02X\n",
+                got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
+                got_bytes[4], got_bytes[5], got_bytes[6], got_bytes[7]);
+        g_fail = 1;
+    }
+
+    fb_close(rt);
+}
+
 int main(void)
 {
     expect(fb_api_version() == FB_API_VERSION, "version macro/fn");
@@ -805,6 +959,9 @@ int main(void)
 
     /* A20261003-1: scale uint32/int32 의 4바이트 BE float32 읽기. */
     test_scaled_32bit_read(dir);
+
+    /* A20261122-1: 64비트 정수 포인트(uint64/int64) double 경유 없는 정확한 변환. */
+    test_64bit_int_read_write(dir);
 
     /* T7: 9ms poll_cycle → 마감 놓침 경고 + fb_health 최대 지연 µs.
      * 지터 기준을 1s 로 올려도 마감 놓침은 남고, 지터 초과 횟수는 0 이다. */
