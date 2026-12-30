@@ -1441,12 +1441,9 @@ int mb_stack_wait_fds(mb_stack_t *s, struct pollfd *fds, int cap,
         masters++;
         if (n < cap) {
             fds[n].fd = c->fd;
-            fds[n].events = POLLIN;
-            /* T9-8: a short send stays queued until the socket can take it.
-             * POLLIN alone would wait until the next request or idle drop. */
-            if (c->tx_len > c->tx_off) {
-                fds[n].events = (short)(fds[n].events | POLLOUT);
-            }
+            /* Queue tail present: wait ONLY for POLLOUT so unread pipelined
+             * requests in kernel rx buffer cannot trigger a busy loop (A20261213-1). */
+            fds[n].events = (c->tx_len > c->tx_off) ? POLLOUT : POLLIN;
             fds[n].revents = 0;
             n++;
         } else {

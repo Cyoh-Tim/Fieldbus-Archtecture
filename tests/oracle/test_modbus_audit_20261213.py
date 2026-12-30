@@ -25,8 +25,6 @@ def _cpu_s(pid):
     return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
 
 
-@known_defect("A20261213-1", "응답을 읽지 않는 마스터 하나로 서버 이벤트 루프가 CPU 를 다 쓴다 (#269 뒤 wait_fds 가 tx 꼬리가 남아도 POLLIN 을 기다린다). "
-              "사양 구동 모델: 요청이 없으면 잠든다")
 # F1 ------------------------------------------------------------------
 def test_f1_server_idle_cpu_while_master_stalls(mb_app_factory):
     app = mb_app_factory([holding_point("v", 0)], cycle_ms=1000)
