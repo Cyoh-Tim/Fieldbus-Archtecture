@@ -580,6 +580,24 @@ static int is_signed_kind(fb_kind_t k)
            k == FB_KIND_I64;
 }
 
+static int is_unsigned_int_kind(fb_kind_t k)
+{
+    return k == FB_KIND_BOOL || k == FB_KIND_U8 || k == FB_KIND_U16 ||
+           k == FB_KIND_U32 || k == FB_KIND_U64 || k == FB_KIND_BCD16 ||
+           k == FB_KIND_BCD32;
+}
+
+static int is_integer_kind(fb_kind_t k)
+{
+    return is_signed_kind(k) || is_unsigned_int_kind(k);
+}
+
+static int is_integer_type(fb_type_t t)
+{
+    return t == FB_TYPE_BOOL || t == FB_TYPE_I32 || t == FB_TYPE_U32 ||
+           t == FB_TYPE_I64 || t == FB_TYPE_U64;
+}
+
 static int decode_numeric(const fb_point_meta_t *m, const uint8_t *raw,
                           size_t n, double *out)
 {
@@ -661,10 +679,29 @@ static int encode_numeric(const fb_point_meta_t *m, double eng, uint8_t *out,
         n = 8;
     }
     if (is_signed_kind(m->kind)) {
-        be_store_uint(out, n, (uint64_t)(int64_t)llround(eng));
+        int64_t v;
+        if (isnan(eng)) {
+            v = 0;
+        } else if (eng >= 9223372036854775807.0) {
+            v = INT64_MAX;
+        } else if (eng <= -9223372036854775808.0) {
+            v = INT64_MIN;
+        } else {
+            v = (int64_t)llround(eng);
+        }
+        be_store_uint(out, n, (uint64_t)v);
     } else {
-        double r = eng < 0 ? 0 : eng;
-        be_store_uint(out, n, (uint64_t)llround(r));
+        uint64_t v;
+        if (isnan(eng) || eng <= 0.0) {
+            v = 0;
+        } else if (eng >= 18446744073709551615.0) {
+            v = UINT64_MAX;
+        } else if (eng >= 9223372036854775808.0) {
+            v = (uint64_t)round(eng);
+        } else {
+            v = (uint64_t)llround(eng);
+        }
+        be_store_uint(out, n, v);
     }
     *out_len = n;
     return FB_OK;
@@ -719,14 +756,29 @@ static int store_numeric(fb_value_t *v, fb_type_t want, double x)
         return FB_OK;
     case FB_TYPE_I64:
         v->type = FB_TYPE_I64;
-        v->v.i64 = (int64_t)llround(x);
+        if (isnan(x)) {
+            return FB_ERR_TYPE;
+        }
+        if (x >= 9223372036854775807.0) {
+            v->v.i64 = INT64_MAX;
+        } else if (x <= -9223372036854775808.0) {
+            v->v.i64 = INT64_MIN;
+        } else {
+            v->v.i64 = (int64_t)llround(x);
+        }
         return FB_OK;
     case FB_TYPE_U64:
-        if (x < 0) {
+        if (isnan(x) || x < 0) {
             return FB_ERR_TYPE;
         }
         v->type = FB_TYPE_U64;
-        v->v.u64 = (uint64_t)llround(x);
+        if (x >= 18446744073709551615.0) {
+            v->v.u64 = UINT64_MAX;
+        } else if (x >= 9223372036854775808.0) {
+            v->v.u64 = (uint64_t)round(x);
+        } else {
+            v->v.u64 = (uint64_t)llround(x);
+        }
         return FB_OK;
     case FB_TYPE_F32:
         v->type = FB_TYPE_F32;
@@ -1343,6 +1395,53 @@ int fb_read_point(fb_runtime_t *rt, const char *name, fb_value_t *value)
                 value->type = FB_TYPE_STRING;
             }
         }
+    } else if (!m->scaled && is_integer_kind(m->kind) && is_integer_type(want)) {
+        size_t use = n;
+        if (m->native_size > 0 && use > m->native_size) {
+            use = m->native_size;
+        }
+        if (use > 8) {
+            use = 8;
+        }
+        uint64_t u = use > 0 ? be_load_uint(raw, use) : 0;
+        if (m->kind == FB_KIND_BOOL) {
+            u = u ? 1u : 0u;
+        }
+        int64_t s = is_signed_kind(m->kind) ? sign_extend(u, use) : (int64_t)u;
+
+        switch (want) {
+        case FB_TYPE_BOOL:
+            value->type = FB_TYPE_BOOL;
+            value->v.b = (u != 0) ? 1 : 0;
+            break;
+        case FB_TYPE_I32:
+            value->type = FB_TYPE_I32;
+            value->v.i32 = is_signed_kind(m->kind) ? (int32_t)s : (int32_t)u;
+            break;
+        case FB_TYPE_U32:
+            if (is_signed_kind(m->kind) && s < 0) {
+                rc = FB_ERR_TYPE;
+            } else {
+                value->type = FB_TYPE_U32;
+                value->v.u32 = is_signed_kind(m->kind) ? (uint32_t)s : (uint32_t)u;
+            }
+            break;
+        case FB_TYPE_I64:
+            value->type = FB_TYPE_I64;
+            value->v.i64 = is_signed_kind(m->kind) ? s : (int64_t)u;
+            break;
+        case FB_TYPE_U64:
+            if (is_signed_kind(m->kind) && s < 0) {
+                rc = FB_ERR_TYPE;
+            } else {
+                value->type = FB_TYPE_U64;
+                value->v.u64 = is_signed_kind(m->kind) ? (uint64_t)s : u;
+            }
+            break;
+        default:
+            rc = FB_ERR_TYPE;
+            break;
+        }
     } else {
         double x;
         rc = decode_numeric(m, raw, n, &x);
@@ -1408,6 +1507,48 @@ int fb_write_point(fb_runtime_t *rt, const char *name, const fb_value_t *value)
                 memcpy(wire, value->buf, slen);
                 wlen = slen;
             }
+        }
+    } else if (!m->scaled && is_integer_kind(m->kind) && is_integer_type(value->type)) {
+        size_t n = m->native_size ? m->native_size : 2;
+        if (n > 8) {
+            n = 8;
+        }
+        if (m->kind == FB_KIND_BOOL) {
+            int b = 0;
+            switch (value->type) {
+            case FB_TYPE_BOOL: b = (value->v.b != 0); break;
+            case FB_TYPE_I32:  b = (value->v.i32 != 0); break;
+            case FB_TYPE_U32:  b = (value->v.u32 != 0); break;
+            case FB_TYPE_I64:  b = (value->v.i64 != 0); break;
+            case FB_TYPE_U64:  b = (value->v.u64 != 0); break;
+            default: break;
+            }
+            wire[0] = b ? 1 : 0;
+            wlen = 1;
+        } else if (is_signed_kind(m->kind)) {
+            int64_t s = 0;
+            switch (value->type) {
+            case FB_TYPE_BOOL: s = value->v.b ? 1 : 0; break;
+            case FB_TYPE_I32:  s = value->v.i32; break;
+            case FB_TYPE_U32:  s = (int64_t)value->v.u32; break;
+            case FB_TYPE_I64:  s = value->v.i64; break;
+            case FB_TYPE_U64:  s = (int64_t)value->v.u64; break;
+            default: break;
+            }
+            be_store_uint(wire, n, (uint64_t)s);
+            wlen = n;
+        } else {
+            uint64_t u = 0;
+            switch (value->type) {
+            case FB_TYPE_BOOL: u = value->v.b ? 1 : 0; break;
+            case FB_TYPE_I32:  u = value->v.i32 < 0 ? 0 : (uint64_t)value->v.i32; break;
+            case FB_TYPE_U32:  u = (uint64_t)value->v.u32; break;
+            case FB_TYPE_I64:  u = value->v.i64 < 0 ? 0 : (uint64_t)value->v.i64; break;
+            case FB_TYPE_U64:  u = value->v.u64; break;
+            default: break;
+            }
+            be_store_uint(wire, n, u);
+            wlen = n;
         }
     } else {
         double x;
