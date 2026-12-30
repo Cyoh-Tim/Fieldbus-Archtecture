@@ -1404,6 +1404,9 @@ int fb_read_point(fb_runtime_t *rt, const char *name, fb_value_t *value)
             use = 8;
         }
         uint64_t u = use > 0 ? be_load_uint(raw, use) : 0;
+        if (m->kind == FB_KIND_BOOL) {
+            u = u ? 1u : 0u;
+        }
         int64_t s = is_signed_kind(m->kind) ? sign_extend(u, use) : (int64_t)u;
 
         switch (want) {

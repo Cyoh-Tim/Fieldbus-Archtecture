@@ -711,7 +711,10 @@ static const char *k_64bit_cfg =
     "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40100}}},\n"
     "    {\"name\": \"i64_pt\", \"access\": \"read\",\n"
     "     \"data_type\": \"int64\",\n"
-    "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40110}}}\n"
+    "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40110}}},\n"
+    "    {\"name\": \"bool_pt\", \"access\": \"read\",\n"
+    "     \"data_type\": \"bool\",\n"
+    "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40120}}}\n"
     "  ]\n"
     "}\n";
 
@@ -840,6 +843,45 @@ static void test_64bit_int_read_write(const char *dir)
         fprintf(stderr, "FAIL: bytes i64 INT64_MIN mismatch: got %02X %02X %02X %02X %02X %02X %02X %02X\n",
                 got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
                 got_bytes[4], got_bytes[5], got_bytes[6], got_bytes[7]);
+        g_fail = 1;
+    }
+
+    /* 4. bool 포인트에 0xFF 를 fb_write_bytes 하고 I32·U32·I64·U64 로 읽으면 모두 1 */
+    uint8_t ff_byte = 0xFF;
+    rc = fb_write_bytes(rt, "bool_pt", &ff_byte, sizeof(ff_byte));
+    expect(rc == FB_OK, "write raw 0xFF bool");
+
+    int32_t val_i32 = 0;
+    rc = fb_read_i32(rt, "bool_pt", &val_i32);
+    expect(rc == FB_OK, "read bool as i32");
+    if (val_i32 != 1) {
+        fprintf(stderr, "FAIL: bool as i32 got %d (want 1)\n", (int)val_i32);
+        g_fail = 1;
+    }
+
+    uint32_t val_u32 = 0;
+    rc = fb_read_u32(rt, "bool_pt", &val_u32);
+    expect(rc == FB_OK, "read bool as u32");
+    if (val_u32 != 1) {
+        fprintf(stderr, "FAIL: bool as u32 got %u (want 1)\n", (unsigned int)val_u32);
+        g_fail = 1;
+    }
+
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_I64;
+    rc = fb_read_point(rt, "bool_pt", &val);
+    expect(rc == FB_OK, "read bool as i64");
+    if (val.v.i64 != 1) {
+        fprintf(stderr, "FAIL: bool as i64 got %lld (want 1)\n", (long long)val.v.i64);
+        g_fail = 1;
+    }
+
+    memset(&val, 0, sizeof(val));
+    val.type = FB_TYPE_U64;
+    rc = fb_read_point(rt, "bool_pt", &val);
+    expect(rc == FB_OK, "read bool as u64");
+    if (val.v.u64 != 1) {
+        fprintf(stderr, "FAIL: bool as u64 got %llu (want 1)\n", (unsigned long long)val.v.u64);
         g_fail = 1;
     }
 
