@@ -818,12 +818,293 @@ static void test_client_out_of_map_boundary(void)
     pthread_mutex_destroy(&plc.mu);
 }
 
+static void expect_mem(const uint8_t *got, size_t glen, const uint8_t *exp,
+                       size_t elen, const char *msg)
+{
+    int ok = got && glen == elen && (elen == 0 || memcmp(got, exp, elen) == 0);
+    if (!ok) {
+        fprintf(stderr, "FAIL: %s (len %zu, bytes", msg, glen);
+        for (size_t i = 0; i < glen && i < 8; i++) {
+            fprintf(stderr, " %02X", got ? got[i] : 0);
+        }
+        fprintf(stderr, ", expected len %zu, bytes", elen);
+        for (size_t i = 0; i < elen && i < 8; i++) {
+            fprintf(stderr, " %02X", exp[i]);
+        }
+        fprintf(stderr, ")\n");
+        g_fail = 1;
+    }
+}
+
+static void test_a20261213_6_bitfield_byte_position(void)
+{
+    /* --- 1. Server role --- */
+    {
+        const char *params =
+            "{\"role\":\"server\",\"ip\":\"127.0.0.1\",\"port\":0,"
+            "\"network_no\":0,\"pc_no\":255,\"frame\":\"3E\","
+            "\"timeout_ms\":200,\"max_clients\":2}";
+        const char *points =
+            "["
+            "{\"name\":\"d300_word\",\"access\":\"write\",\"data_type\":\"uint16\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"quantity\":1}}},"
+            "{\"name\":\"bf_u16\",\"access\":\"write\",\"data_type\":\"uint16\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_i16\",\"access\":\"write\",\"data_type\":\"int16\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_default\",\"access\":\"write\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_u32\",\"access\":\"write\",\"data_type\":\"uint32\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_u8\",\"access\":\"write\",\"data_type\":\"uint8\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_bool\",\"access\":\"write\",\"data_type\":\"bool\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4}}}"
+            "]";
+
+        protocol_adapter_t *a = slmp_adapter_create();
+        expect(a->init(a, params, points) == 0, "server init");
+        expect(a->connect(a) == 0, "server connect");
+
+        /* Seed D300 = 0x1234 */
+        uint8_t seed_1234[2] = {0x12, 0x34};
+        point_value_t pv_seed = {.data = seed_1234, .len = 2};
+        expect(a->write_point(a, "d300_word", &pv_seed) == 0, "seed d300=0x1234");
+
+        /* Verify D300 read */
+        point_value_t pv_read = {0};
+        expect(a->read_point(a, "d300_word", &pv_read) == 0, "read d300");
+        expect_mem(pv_read.data, pv_read.len, seed_1234, 2, "d300 word is 0x1234");
+        free(pv_read.data);
+
+        /* Read bitfields: bits 4..7 of 0x1234 is 3 */
+        const uint8_t exp_u16[2] = {0x00, 0x03};
+        expect(a->read_point(a, "bf_u16", &pv_read) == 0, "read bf_u16");
+        expect_mem(pv_read.data, pv_read.len, exp_u16, 2, "server bf_u16 read is 00 03");
+        free(pv_read.data);
+
+        expect(a->read_point(a, "bf_i16", &pv_read) == 0, "read bf_i16");
+        expect_mem(pv_read.data, pv_read.len, exp_u16, 2, "server bf_i16 read is 00 03");
+        free(pv_read.data);
+
+        expect(a->read_point(a, "bf_default", &pv_read) == 0, "read bf_default");
+        expect_mem(pv_read.data, pv_read.len, exp_u16, 2, "server bf_default read is 00 03");
+        free(pv_read.data);
+
+        const uint8_t exp_u32[4] = {0x00, 0x00, 0x00, 0x03};
+        expect(a->read_point(a, "bf_u32", &pv_read) == 0, "read bf_u32");
+        expect_mem(pv_read.data, pv_read.len, exp_u32, 4, "server bf_u32 read is 00 00 00 03");
+        free(pv_read.data);
+
+        const uint8_t exp_u8[1] = {0x03};
+        expect(a->read_point(a, "bf_u8", &pv_read) == 0, "read bf_u8");
+        expect_mem(pv_read.data, pv_read.len, exp_u8, 1, "server bf_u8 read is 03");
+        free(pv_read.data);
+
+        const uint8_t exp_bool[1] = {0x01};
+        expect(a->read_point(a, "bf_bool", &pv_read) == 0, "read bf_bool");
+        expect_mem(pv_read.data, pv_read.len, exp_bool, 1, "server bf_bool read is 01");
+        free(pv_read.data);
+
+        /* Write tests: write 5 to bitfield, check that D300 becomes 0x1254 (bits 0..3 and 8..15 unchanged) */
+        const uint8_t exp_d300_1254[2] = {0x12, 0x54};
+
+        /* bf_u16 write */
+        expect(a->write_point(a, "d300_word", &pv_seed) == 0, "re-seed d300=0x1234");
+        uint8_t w5_16[2] = {0x00, 0x05};
+        point_value_t pv_w5_16 = {.data = w5_16, .len = 2};
+        expect(a->write_point(a, "bf_u16", &pv_w5_16) == 0, "write bf_u16=5");
+        expect(a->read_point(a, "d300_word", &pv_read) == 0, "read d300 after bf_u16 write");
+        expect_mem(pv_read.data, pv_read.len, exp_d300_1254, 2, "d300 after bf_u16 write is 0x1254");
+        free(pv_read.data);
+        expect(a->read_point(a, "bf_u16", &pv_read) == 0, "readback bf_u16");
+        expect_mem(pv_read.data, pv_read.len, w5_16, 2, "server bf_u16 readback is 00 05");
+        free(pv_read.data);
+
+        /* bf_i16 write */
+        expect(a->write_point(a, "d300_word", &pv_seed) == 0, "re-seed d300=0x1234");
+        expect(a->write_point(a, "bf_i16", &pv_w5_16) == 0, "write bf_i16=5");
+        expect(a->read_point(a, "d300_word", &pv_read) == 0, "read d300 after bf_i16 write");
+        expect_mem(pv_read.data, pv_read.len, exp_d300_1254, 2, "d300 after bf_i16 write is 0x1254");
+        free(pv_read.data);
+        expect(a->read_point(a, "bf_i16", &pv_read) == 0, "readback bf_i16");
+        expect_mem(pv_read.data, pv_read.len, w5_16, 2, "server bf_i16 readback is 00 05");
+        free(pv_read.data);
+
+        /* bf_default write */
+        expect(a->write_point(a, "d300_word", &pv_seed) == 0, "re-seed d300=0x1234");
+        expect(a->write_point(a, "bf_default", &pv_w5_16) == 0, "write bf_default=5");
+        expect(a->read_point(a, "d300_word", &pv_read) == 0, "read d300 after bf_default write");
+        expect_mem(pv_read.data, pv_read.len, exp_d300_1254, 2, "d300 after bf_default write is 0x1254");
+        free(pv_read.data);
+        expect(a->read_point(a, "bf_default", &pv_read) == 0, "readback bf_default");
+        expect_mem(pv_read.data, pv_read.len, w5_16, 2, "server bf_default readback is 00 05");
+        free(pv_read.data);
+
+        /* bf_u32 write */
+        expect(a->write_point(a, "d300_word", &pv_seed) == 0, "re-seed d300=0x1234");
+        uint8_t w5_32[4] = {0x00, 0x00, 0x00, 0x05};
+        point_value_t pv_w5_32 = {.data = w5_32, .len = 4};
+        expect(a->write_point(a, "bf_u32", &pv_w5_32) == 0, "write bf_u32=5");
+        expect(a->read_point(a, "d300_word", &pv_read) == 0, "read d300 after bf_u32 write");
+        expect_mem(pv_read.data, pv_read.len, exp_d300_1254, 2, "d300 after bf_u32 write is 0x1254");
+        free(pv_read.data);
+        expect(a->read_point(a, "bf_u32", &pv_read) == 0, "readback bf_u32");
+        expect_mem(pv_read.data, pv_read.len, w5_32, 4, "server bf_u32 readback is 00 00 00 05");
+        free(pv_read.data);
+
+        /* bf_u8 write */
+        expect(a->write_point(a, "d300_word", &pv_seed) == 0, "re-seed d300=0x1234");
+        uint8_t w5_8[1] = {0x05};
+        point_value_t pv_w5_8 = {.data = w5_8, .len = 1};
+        expect(a->write_point(a, "bf_u8", &pv_w5_8) == 0, "write bf_u8=5");
+        expect(a->read_point(a, "d300_word", &pv_read) == 0, "read d300 after bf_u8 write");
+        expect_mem(pv_read.data, pv_read.len, exp_d300_1254, 2, "d300 after bf_u8 write is 0x1254");
+        free(pv_read.data);
+        expect(a->read_point(a, "bf_u8", &pv_read) == 0, "readback bf_u8");
+        expect_mem(pv_read.data, pv_read.len, w5_8, 1, "server bf_u8 readback is 05");
+        free(pv_read.data);
+
+        /* bf_bool write 0: 0x1234 -> 0x1224 */
+        expect(a->write_point(a, "d300_word", &pv_seed) == 0, "re-seed d300=0x1234");
+        uint8_t w0_b[1] = {0x00};
+        point_value_t pv_w0_b = {.data = w0_b, .len = 1};
+        expect(a->write_point(a, "bf_bool", &pv_w0_b) == 0, "write bf_bool=0");
+        expect(a->read_point(a, "d300_word", &pv_read) == 0, "read d300 after bf_bool write");
+        const uint8_t exp_d300_1224[2] = {0x12, 0x24};
+        expect_mem(pv_read.data, pv_read.len, exp_d300_1224, 2, "d300 after bf_bool write is 0x1224");
+        free(pv_read.data);
+
+        a->disconnect(a);
+        a->destroy(a);
+    }
+
+    /* --- 2. Client role --- */
+    {
+        mock_plc_t plc;
+        uint16_t port = 0;
+        expect(mock_plc_start(&plc, &port) == 0, "client mock plc listen");
+        mock_plc_set_word(&plc, SLMP_DEV_D, 300, 0x1234u);
+
+        pthread_t th;
+        expect(pthread_create(&th, NULL, mock_plc_main, &plc) == 0,
+               "client mock plc thread");
+
+        char params[256];
+        snprintf(params, sizeof(params),
+                 "{\"role\":\"client\",\"plc_ip\":\"127.0.0.1\",\"port\":%u,"
+                 "\"monitoring_timer\":4,\"timeout_ms\":1000,\"frame\":\"3E\"}",
+                 (unsigned)port);
+        const char *points =
+            "["
+            "{\"name\":\"d300_word\",\"access\":\"readwrite\",\"data_type\":\"uint16\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"quantity\":1}}},"
+            "{\"name\":\"bf_u16\",\"access\":\"readwrite\",\"data_type\":\"uint16\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_i16\",\"access\":\"readwrite\",\"data_type\":\"int16\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_default\",\"access\":\"readwrite\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_u32\",\"access\":\"readwrite\",\"data_type\":\"uint32\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_u8\",\"access\":\"readwrite\",\"data_type\":\"uint8\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4,\"bit_count\":4}}},"
+            "{\"name\":\"bf_bool\",\"access\":\"readwrite\",\"data_type\":\"bool\","
+            "\"address\":{\"slmp\":{\"device_code\":\"D\",\"start\":300,\"bit\":4}}}"
+            "]";
+
+        protocol_adapter_t *a = slmp_adapter_create();
+        expect(a->init(a, params, points) == 0, "client init");
+        expect(a->connect(a) == 0, "client connect");
+
+        point_value_t pv_read = {0};
+
+        /* Client reads */
+        const uint8_t exp_u16[2] = {0x00, 0x03};
+        expect(a->read_point(a, "bf_u16", &pv_read) == 0, "client read bf_u16");
+        expect_mem(pv_read.data, pv_read.len, exp_u16, 2, "client bf_u16 read is 00 03");
+        free(pv_read.data);
+
+        expect(a->read_point(a, "bf_i16", &pv_read) == 0, "client read bf_i16");
+        expect_mem(pv_read.data, pv_read.len, exp_u16, 2, "client bf_i16 read is 00 03");
+        free(pv_read.data);
+
+        expect(a->read_point(a, "bf_default", &pv_read) == 0, "client read bf_default");
+        expect_mem(pv_read.data, pv_read.len, exp_u16, 2, "client bf_default read is 00 03");
+        free(pv_read.data);
+
+        const uint8_t exp_u32[4] = {0x00, 0x00, 0x00, 0x03};
+        expect(a->read_point(a, "bf_u32", &pv_read) == 0, "client read bf_u32");
+        expect_mem(pv_read.data, pv_read.len, exp_u32, 4, "client bf_u32 read is 00 00 00 03");
+        free(pv_read.data);
+
+        const uint8_t exp_u8[1] = {0x03};
+        expect(a->read_point(a, "bf_u8", &pv_read) == 0, "client read bf_u8");
+        expect_mem(pv_read.data, pv_read.len, exp_u8, 1, "client bf_u8 read is 03");
+        free(pv_read.data);
+
+        const uint8_t exp_bool[1] = {0x01};
+        expect(a->read_point(a, "bf_bool", &pv_read) == 0, "client read bf_bool");
+        expect_mem(pv_read.data, pv_read.len, exp_bool, 1, "client bf_bool read is 01");
+        free(pv_read.data);
+
+        /* Client writes: write 5 to bitfield */
+        uint8_t w5_16[2] = {0x00, 0x05};
+        point_value_t pv_w5_16 = {.data = w5_16, .len = 2};
+        expect(a->write_point(a, "bf_u16", &pv_w5_16) == 0, "client write bf_u16=5");
+
+        pthread_mutex_lock(&plc.mu);
+        uint16_t plc_d300 = mock_plc_get_word_locked(&plc, SLMP_DEV_D, 300);
+        pthread_mutex_unlock(&plc.mu);
+        expect(plc_d300 == 0x1254u, "client mock plc D300 is 0x1254 after bf_u16 write");
+
+        expect(a->read_point(a, "bf_u16", &pv_read) == 0, "client readback bf_u16");
+        expect_mem(pv_read.data, pv_read.len, w5_16, 2, "client bf_u16 readback is 00 05");
+        free(pv_read.data);
+
+        /* Reset PLC D300 = 0x1234, write bf_u32 */
+        mock_plc_set_word(&plc, SLMP_DEV_D, 300, 0x1234u);
+        uint8_t w5_32[4] = {0x00, 0x00, 0x00, 0x05};
+        point_value_t pv_w5_32 = {.data = w5_32, .len = 4};
+        expect(a->write_point(a, "bf_u32", &pv_w5_32) == 0, "client write bf_u32=5");
+
+        pthread_mutex_lock(&plc.mu);
+        plc_d300 = mock_plc_get_word_locked(&plc, SLMP_DEV_D, 300);
+        pthread_mutex_unlock(&plc.mu);
+        expect(plc_d300 == 0x1254u, "client mock plc D300 is 0x1254 after bf_u32 write");
+
+        expect(a->read_point(a, "bf_u32", &pv_read) == 0, "client readback bf_u32");
+        expect_mem(pv_read.data, pv_read.len, w5_32, 4, "client bf_u32 readback is 00 00 00 05");
+        free(pv_read.data);
+
+        /* Reset PLC D300 = 0x1234, write bf_default */
+        mock_plc_set_word(&plc, SLMP_DEV_D, 300, 0x1234u);
+        expect(a->write_point(a, "bf_default", &pv_w5_16) == 0, "client write bf_default=5");
+
+        pthread_mutex_lock(&plc.mu);
+        plc_d300 = mock_plc_get_word_locked(&plc, SLMP_DEV_D, 300);
+        pthread_mutex_unlock(&plc.mu);
+        expect(plc_d300 == 0x1254u, "client mock plc D300 is 0x1254 after bf_default write");
+
+        expect(a->read_point(a, "bf_default", &pv_read) == 0, "client readback bf_default");
+        expect_mem(pv_read.data, pv_read.len, w5_16, 2, "client bf_default readback is 00 05");
+        free(pv_read.data);
+
+        a->disconnect(a);
+        a->destroy(a);
+        pthread_join(th, NULL);
+        close(plc.lfd);
+        pthread_mutex_destroy(&plc.mu);
+    }
+}
+
 int main(void)
 {
     test_codec_helpers();
     test_adapter_mapping();
     test_head_24bit_bounds();
     test_client_out_of_map_boundary();
+    test_a20261213_6_bitfield_byte_position();
     if (g_fail) {
         fprintf(stderr, "test_slmp_adapter: FAILED\n");
         return 1;
