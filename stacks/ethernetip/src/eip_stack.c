@@ -815,7 +815,7 @@ static int send_tcp_response(eip_tcp_client_t *c, const uint8_t *buf, size_t len
     return 0;
 }
 
-static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
+static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c, int budget)
 {
     int did_work = 0;
     uint32_t owner = tcp_client_owner(s, c);
@@ -834,8 +834,12 @@ static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
         }
     }
 
-    for (;;) {
-        while (c->tx_len == 0 && c->rx_len >= EIP_ENCAP_HDR_SIZE) {
+    int pdu_left = budget;
+    int recv_left = budget;
+    uint8_t tmp[2048];
+
+    while (pdu_left > 0 || (recv_left > 0 && c->rx_len < sizeof(c->rx))) {
+        while (pdu_left > 0 && c->tx_len == 0 && c->rx_len >= EIP_ENCAP_HDR_SIZE) {
             uint16_t length = eip_rd_le16(c->rx + 2);
             size_t need = EIP_ENCAP_HDR_SIZE + (size_t)length;
             /* A legal PDU is at most 65511 bytes of data and fits in rx.
@@ -885,10 +889,19 @@ static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
             memmove(c->rx, c->rx + need, c->rx_len - need);
             c->rx_len -= need;
             did_work = 1;
+            pdu_left--;
         }
 
         if (c->tx_len > 0) {
             return did_work;
+        }
+
+        if (pdu_left <= 0) {
+            break;
+        }
+
+        if (recv_left <= 0) {
+            break;
         }
 
         if (c->rx_len >= sizeof(c->rx)) {
@@ -896,7 +909,7 @@ static int service_tcp_client(eip_stack_t *s, eip_tcp_client_t *c)
             return 1;
         }
 
-        uint8_t tmp[2048];
+        recv_left--;
         ssize_t n = recv(c->fd, tmp, sizeof(tmp), 0);
         if (n <= 0) {
             if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
@@ -1013,8 +1026,14 @@ static void service_udp(eip_stack_t *s, int budget)
         ssize_t n =
             recvfrom(s->udp_fd, buf, sizeof(buf), 0, (struct sockaddr *)&peer,
                      &plen);
-        if (n <= 0) {
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
             break;
+        }
+        if (n == 0) {
+            continue;
         }
         pthread_mutex_lock(&s->lock);
         eip_io_handle_udp(s, buf, (size_t)n, ntohl(peer.sin_addr.s_addr),
@@ -1063,7 +1082,7 @@ void eip_stack_poll(eip_stack_t *s)
         for (int step = 0; step < EIP_TCP_CLIENTS_MAX && tcp_left > 0; step++) {
             int i = (start + step) % EIP_TCP_CLIENTS_MAX;
             if (s->clients[i].active) {
-                if (service_tcp_client(s, &s->clients[i])) {
+                if (service_tcp_client(s, &s->clients[i], tcp_left)) {
                     tcp_left--;
                     last_serviced = i;
                 }
