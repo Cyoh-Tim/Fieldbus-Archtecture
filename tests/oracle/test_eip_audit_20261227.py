@@ -56,8 +56,6 @@ def _t2o_gaps(u, t2o_id, seconds):
     return n, max(worst, time.monotonic() - last)
 
 
-@known_defect("A20261227-2", "TCP 연결 하나의 읽기에 상한이 없어, 계속 보내는 연결 하나가 eip_stack_poll 을 붙잡고 "
-              "T→O 생산·워치독·앱 API 를 멈춘다 (세션 없이도 됨)")
 def test_one_tcp_client_cannot_stall_class1_production(sess, eip_dut):
     """세션도 없는 TCP 연결 하나가 NOP 을 이어 보내도 다른 Originator 의 T→O (RPI 20 ms) 는 계속 나와야 한다."""
     u = io_socket()
@@ -89,8 +87,7 @@ def _zero_len(port, rate, seconds):
 
 @pytest.mark.parametrize("payload_rate", [
     pytest.param(0, id="control"),
-    pytest.param(400, id="zero_len_400pps", marks=known_defect(
-        "A20261227-3", "길이 0 UDP 데이터그램을 '더 없음' 으로 보고 그 poll 의 수신을 끝내, 정상 O→T 가 뒤로 밀린다")),
+    pytest.param(400, id="zero_len_400pps"),
 ])
 def test_zero_length_datagrams_do_not_block_o2t(tmp_path, payload_rate):
     """다른 호스트가 UDP I/O 포트로 길이 0 데이터그램을 초당 400개 보내도 O→T 는 poll 한 번 안에 반영돼야 한다."""
