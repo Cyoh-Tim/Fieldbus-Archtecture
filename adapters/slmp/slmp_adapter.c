@@ -784,6 +784,51 @@ static slmp_range_t point_range(const slmp_point_t *pt)
     return r;
 }
 
+/* App↔adapter numbers are canonical big-endian of the point's data type
+ * (CLAUDE.md, T0 A). A bit field uses that width, not bit_count: uint16 0x000A is
+ * 00 0A. bit_count <= 8 used to keep only byte 0, so a uint16 write stored
+ * the high byte and a read left the lower bytes displaced. */
+static size_t bitfield_canon_len(const slmp_point_t *pt)
+{
+    size_t n = pt->byte_len;
+    if (n < 1) {
+        n = 1;
+    }
+    if (n > 8) {
+        n = 8;
+    }
+    return n;
+}
+
+static uint64_t load_canon_be(const uint8_t *p, size_t n)
+{
+    uint64_t v = 0;
+    for (size_t i = 0; i < n; i++) {
+        v = (v << 8) | p[i];
+    }
+    return v;
+}
+
+static void store_canon_be(uint8_t *p, size_t n, uint64_t v)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned shift = (unsigned)((n - 1u - i) * 8u);
+        p[i] = (uint8_t)((v >> shift) & 0xFFu);
+    }
+}
+
+static size_t bitfield_io_len(const slmp_point_t *pt)
+{
+    size_t win = map_window_bytes(pt);
+    if (pt->bit >= 0) {
+        size_t canon = bitfield_canon_len(pt);
+        if (canon > win) {
+            return canon;
+        }
+    }
+    return win;
+}
+
 static int read_map_window(slmp_ctx_t *ctx, const slmp_point_t *pt,
                            uint8_t *wire, size_t wire_cap)
 {
@@ -804,17 +849,12 @@ static int read_map_window(slmp_ctx_t *ctx, const slmp_point_t *pt,
             word |= (uint64_t)regs[i] << (16 * i);
         }
         uint64_t v = slmp_extract_bits(word, pt->bit, pt->bit_count);
-        if (pt->bit_count <= 8) {
-            wire[0] = (uint8_t)v;
-        } else if (pt->bit_count <= 16) {
-            wire[0] = (uint8_t)(v >> 8);
-            wire[1] = (uint8_t)v;
-        } else {
-            wire[0] = (uint8_t)(v >> 24);
-            wire[1] = (uint8_t)(v >> 16);
-            wire[2] = (uint8_t)(v >> 8);
-            wire[3] = (uint8_t)v;
+        size_t n = bitfield_canon_len(pt);
+        if (n > wire_cap) {
+            return -ENOSPC;
         }
+        memset(wire, 0, n);
+        store_canon_be(wire, n, v);
         return 0;
     }
     if (pt->unit == SLMP_ACCESS_BIT) {
@@ -841,18 +881,11 @@ static int write_map_window(slmp_ctx_t *ctx, const slmp_point_t *pt,
         for (uint16_t i = 0; i < nreg; i++) {
             word |= (uint64_t)regs[i] << (16 * i);
         }
-        uint64_t v = 0;
-        if (pt->bit_count <= 8) {
-            v = wire_len ? wire[0] : 0;
-        } else if (pt->bit_count <= 16) {
-            v = ((uint64_t)(wire_len > 0 ? wire[0] : 0) << 8) |
-                (wire_len > 1 ? wire[1] : 0);
-        } else {
-            v = ((uint64_t)(wire_len > 0 ? wire[0] : 0) << 24) |
-                ((uint64_t)(wire_len > 1 ? wire[1] : 0) << 16) |
-                ((uint64_t)(wire_len > 2 ? wire[2] : 0) << 8) |
-                (wire_len > 3 ? wire[3] : 0);
+        size_t n = bitfield_canon_len(pt);
+        if (n > wire_len) {
+            n = wire_len;
         }
+        uint64_t v = n ? load_canon_be(wire, n) : 0;
         word = slmp_insert_bits(word, pt->bit, pt->bit_count, v);
         for (uint16_t i = 0; i < nreg; i++) {
             regs[i] = (uint16_t)((word >> (16 * i)) & 0xFFFF);
@@ -895,23 +928,11 @@ static void bitfield_from_words_be(const slmp_point_t *pt,
         word |= (uint64_t)r << (16u * i);
     }
     uint64_t v = slmp_extract_bits(word, pt->bit, pt->bit_count);
-    if (pt->bit_count <= 8) {
-        if (wire_cap >= 1) {
-            wire[0] = (uint8_t)v;
-        }
-    } else if (pt->bit_count <= 16) {
-        if (wire_cap >= 2) {
-            wire[0] = (uint8_t)(v >> 8);
-            wire[1] = (uint8_t)v;
-        }
-    } else {
-        if (wire_cap >= 4) {
-            wire[0] = (uint8_t)(v >> 24);
-            wire[1] = (uint8_t)(v >> 16);
-            wire[2] = (uint8_t)(v >> 8);
-            wire[3] = (uint8_t)v;
-        }
+    size_t n = bitfield_canon_len(pt);
+    if (n > wire_cap) {
+        n = wire_cap;
     }
+    store_canon_be(wire, n, v);
 }
 
 static void bitfield_into_words_be(const slmp_point_t *pt, const uint8_t *wire,
@@ -928,18 +949,11 @@ static void bitfield_into_words_be(const slmp_point_t *pt, const uint8_t *wire,
                                 words_be[i * 2u + 1u]);
         word |= (uint64_t)r << (16u * i);
     }
-    uint64_t v = 0;
-    if (pt->bit_count <= 8) {
-        v = wire_len ? wire[0] : 0;
-    } else if (pt->bit_count <= 16) {
-        v = ((uint64_t)(wire_len > 0 ? wire[0] : 0) << 8) |
-            (wire_len > 1 ? wire[1] : 0);
-    } else {
-        v = ((uint64_t)(wire_len > 0 ? wire[0] : 0) << 24) |
-            ((uint64_t)(wire_len > 1 ? wire[1] : 0) << 16) |
-            ((uint64_t)(wire_len > 2 ? wire[2] : 0) << 8) |
-            (wire_len > 3 ? wire[3] : 0);
+    size_t n = bitfield_canon_len(pt);
+    if (n > wire_len) {
+        n = wire_len;
     }
+    uint64_t v = n ? load_canon_be(wire, n) : 0;
     word = slmp_insert_bits(word, pt->bit, pt->bit_count, v);
     for (uint16_t i = 0; i < nreg; i++) {
         uint16_t r = (uint16_t)((word >> (16u * i)) & 0xFFFFu);
@@ -1036,9 +1050,10 @@ static void slmp_poll_cycle(protocol_adapter_t *self)
             continue;
         }
         size_t win = map_window_bytes(pt);
-        if (win <= sizeof(pt->client_wire)) {
+        size_t io_len = bitfield_io_len(pt);
+        if (io_len <= sizeof(pt->client_wire)) {
             if (pt->bit >= 0 && pt->unit == SLMP_ACCESS_WORD) {
-                bitfield_from_words_be(pt, raw, got, pt->client_wire, win);
+                bitfield_from_words_be(pt, raw, got, pt->client_wire, io_len);
             } else if (got >= win) {
                 memcpy(pt->client_wire, raw, win);
             }
@@ -1094,11 +1109,14 @@ static int app_from_wire(const slmp_point_t *pt, const uint8_t *wire,
     }
     memset(app, 0, app_len);
 
-    if (pt->bit >= 0 || pt->unit == SLMP_ACCESS_BIT) {
+    if (pt->bit >= 0) {
+        size_t n = app_len < 8 ? app_len : 8;
+        memcpy(app, wire, n);
+        return 0;
+    }
+
+    if (pt->unit == SLMP_ACCESS_BIT) {
         size_t n = app_len < wire_len ? app_len : wire_len;
-        if (n > 4 && pt->bit >= 0) {
-            n = 4;
-        }
         memcpy(app, wire, n < app_len ? n : app_len);
         return 0;
     }
@@ -1135,7 +1153,21 @@ static int wire_from_app(const slmp_point_t *pt, const uint8_t *app,
     }
     memset(wire, 0, win);
 
-    if (pt->bit >= 0 || pt->unit == SLMP_ACCESS_BIT) {
+    if (pt->bit >= 0) {
+        size_t n = app_len < 8 ? app_len : 8;
+        if (n > wire_cap) {
+            return -ENOSPC;
+        }
+        if (n > win) {
+            memset(wire, 0, n);
+        }
+        if (n > 0) {
+            memcpy(wire, app, n);
+        }
+        return 0;
+    }
+
+    if (pt->unit == SLMP_ACCESS_BIT) {
         size_t n = app_len < win ? app_len : win;
         memcpy(wire, app, n);
         return 0;
@@ -1180,7 +1212,8 @@ static int slmp_read_point(protocol_adapter_t *self, const char *point_name,
     uint8_t wire[WIRE_CAP];
     memset(wire, 0, sizeof(wire));
     size_t win = map_window_bytes(pt);
-    if (win > sizeof(wire)) {
+    size_t io_len = bitfield_io_len(pt);
+    if (io_len > sizeof(wire)) {
         return -ENOSPC;
     }
 
@@ -1197,13 +1230,13 @@ static int slmp_read_point(protocol_adapter_t *self, const char *point_name,
                 return -EIO;
             }
             if (pt->bit >= 0 && pt->unit == SLMP_ACCESS_WORD) {
-                bitfield_from_words_be(pt, raw, got, wire, win);
+                bitfield_from_words_be(pt, raw, got, wire, io_len);
             } else {
                 memcpy(wire, raw, win);
             }
-            memcpy(pt->client_wire, wire, win);
+            memcpy(pt->client_wire, wire, io_len);
         } else {
-            memcpy(wire, pt->client_wire, win);
+            memcpy(wire, pt->client_wire, io_len);
         }
     } else {
         rc = read_map_window(ctx, pt, wire, sizeof(wire));
@@ -1217,7 +1250,7 @@ static int slmp_read_point(protocol_adapter_t *self, const char *point_name,
     if (!buf) {
         return -ENOMEM;
     }
-    rc = app_from_wire(pt, wire, win, buf, n);
+    rc = app_from_wire(pt, wire, io_len, buf, n);
     if (rc != 0) {
         free(buf);
         return rc;
@@ -1289,9 +1322,15 @@ static int slmp_write_point(protocol_adapter_t *self, const char *point_name,
         }
         double raw =
             (eng - pt->eng_offset) / (pt->scale != 0.0 ? pt->scale : 1.0);
-        if (pt->bit >= 0 || pt->unit == SLMP_ACCESS_BIT) {
+        if (pt->bit >= 0) {
             uint64_t iv = (uint64_t)llround(raw);
-            if (pt->bit_count <= 8 || pt->unit == SLMP_ACCESS_BIT) {
+            size_t n = app_len < 8 ? app_len : 8;
+            if (n > 0) {
+                store_canon_be(app, n, iv);
+            }
+        } else if (pt->unit == SLMP_ACCESS_BIT) {
+            uint64_t iv = (uint64_t)llround(raw);
+            if (pt->bit_count <= 8) {
                 app[0] = (uint8_t)iv;
             } else if (pt->bit_count <= 16) {
                 app[0] = (uint8_t)(iv >> 8);
@@ -1316,7 +1355,8 @@ static int slmp_write_point(protocol_adapter_t *self, const char *point_name,
         return rc;
     }
     size_t win = map_window_bytes(pt);
-    if (win > sizeof(wire)) {
+    size_t io_len = bitfield_io_len(pt);
+    if (io_len > sizeof(wire)) {
         return -ENOSPC;
     }
 
@@ -1331,7 +1371,7 @@ static int slmp_write_point(protocol_adapter_t *self, const char *point_name,
             if (got < win) {
                 return -EIO;
             }
-            bitfield_into_words_be(pt, wire, win, rmw, got);
+            bitfield_into_words_be(pt, wire, io_len, rmw, got);
             if (access_is_plc_read(pt->access)) {
                 slmp_range_t range = point_range(pt);
                 rc = slmp_stack_client_batch_write(ctx->stack, &range, rmw,
@@ -1340,7 +1380,7 @@ static int slmp_write_point(protocol_adapter_t *self, const char *point_name,
                     return rc;
                 }
             }
-            memcpy(pt->client_wire, wire, win);
+            memcpy(pt->client_wire, wire, io_len);
             return 0;
         }
         if (access_is_plc_read(pt->access)) {
@@ -1354,7 +1394,7 @@ static int slmp_write_point(protocol_adapter_t *self, const char *point_name,
         return 0;
     }
 
-    return write_map_window(ctx, pt, wire, win);
+    return write_map_window(ctx, pt, wire, io_len);
 }
 
 static int slmp_health(protocol_adapter_t *self, int *connected, char *err_buf,
