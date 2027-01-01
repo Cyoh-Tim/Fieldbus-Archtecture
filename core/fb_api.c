@@ -7,6 +7,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,9 @@ struct fb_runtime {
     pthread_cond_t cv;
     int in_wait; /* 사이클 스레드가 어댑터 fd 로 poll() 중 */
     int paused;  /* reload 진행 중 — 새 대기 진입 금지 */
+    /* 앱 API 가 기다릴 때 사이클 스레드가 양보 (A20261228-5) */
+    _Atomic int app_waiters;
+    pthread_cond_t app_done_cv;
     char last_error[FB_ERROR_MSG_MAX];
     char config_path[FB_PATH_MAX];
     /* 사이클 루프가 누적. fb_health 가 reserved[] 로 복사한다. */
@@ -94,6 +98,27 @@ struct fb_runtime {
     /* tests/test_fb_api.c 전용. 측정된 기상 지연에 더한다. */
     uint32_t test_extra_wake_us;
 };
+
+static void app_lock(fb_runtime_t *rt)
+{
+    atomic_fetch_add(&rt->app_waiters, 1);
+    pthread_mutex_lock(&rt->mu);
+}
+
+static void app_unlock(fb_runtime_t *rt)
+{
+    atomic_fetch_sub(&rt->app_waiters, 1);
+    pthread_cond_broadcast(&rt->app_done_cv);
+    pthread_mutex_unlock(&rt->mu);
+}
+
+static void cycle_yield_to_apps_locked(fb_runtime_t *rt, volatile int *stop_flag)
+{
+    while (atomic_load(&rt->app_waiters) > 0 && !rt->thread_stop &&
+           (!stop_flag || !*stop_flag)) {
+        pthread_cond_wait(&rt->app_done_cv, &rt->mu);
+    }
+}
 
 static int eqi(const char *a, const char *b)
 {
@@ -848,9 +873,9 @@ void fb_test_set_extra_wake_us(fb_runtime_t *rt, uint32_t us)
     if (!rt) {
         return;
     }
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     rt->test_extra_wake_us = us;
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
 }
 
 /* 호출 시 rt->mu 를 잡지 않는다. */
@@ -872,6 +897,7 @@ static void note_cycle_sample(fb_runtime_t *rt, int64_t elapsed_us,
     if (overrun && rt->overrun_count < UINT32_MAX) {
         rt->overrun_count++;
     }
+    cycle_yield_to_apps_locked(rt, NULL);
     pthread_mutex_unlock(&rt->mu);
 }
 
@@ -959,6 +985,7 @@ static int event_step(fb_runtime_t *rt, volatile int *stop_flag)
     while (rt->paused && !rt->thread_stop) {
         pthread_cond_wait(&rt->cv, &rt->mu);
     }
+    cycle_yield_to_apps_locked(rt, stop_flag);
     protocol_adapter_t *a = rt->session.adapter;
     if (a && a->wait_fds) {
         nfd = a->wait_fds(a, fds + 1, FB_WAIT_FDS_MAX, &timeout_ms);
@@ -985,6 +1012,7 @@ static int event_step(fb_runtime_t *rt, volatile int *stop_flag)
     pthread_mutex_lock(&rt->mu);
     rt->in_wait = 0;
     pthread_cond_broadcast(&rt->cv);
+    cycle_yield_to_apps_locked(rt, stop_flag);
     pthread_mutex_unlock(&rt->mu);
     if (rc < 0 && perr != EINTR) {
         errno = perr;
@@ -1000,7 +1028,9 @@ static int event_step(fb_runtime_t *rt, volatile int *stop_flag)
         return 0;
     }
     pthread_mutex_lock(&rt->mu);
+    cycle_yield_to_apps_locked(rt, stop_flag);
     int prc = poll_locked(rt);
+    cycle_yield_to_apps_locked(rt, stop_flag);
     pthread_mutex_unlock(&rt->mu);
     return prc == FB_OK ? 0 : prc;
 }
@@ -1053,6 +1083,7 @@ static int run_cycle_loop(fb_runtime_t *rt, volatile int *stop_flag)
             wake_us = 0;
         }
         pthread_mutex_lock(&rt->mu);
+        cycle_yield_to_apps_locked(rt, stop_flag);
         cycle_ms = rt->session.cfg.cycle_ms;
         if (cycle_ms <= 0) {
             cycle_ms = 8;
@@ -1063,6 +1094,7 @@ static int run_cycle_loop(fb_runtime_t *rt, volatile int *stop_flag)
         }
         extra_wake_us = rt->test_extra_wake_us;
         int prc = poll_locked(rt);
+        cycle_yield_to_apps_locked(rt, stop_flag);
         pthread_mutex_unlock(&rt->mu);
         if (prc != FB_OK) {
             return prc;
@@ -1129,6 +1161,7 @@ static int stop_thread_unlocked_prep(fb_runtime_t *rt)
     }
     rt->thread_stop = 1;
     wake_cycle_thread(rt);
+    pthread_cond_broadcast(&rt->app_done_cv);
     return 1;
 }
 
@@ -1204,9 +1237,16 @@ int fb_open(const char *config_path, fb_runtime_t **out)
         free(rt);
         return FB_ERR_NOMEM;
     }
+    if (pthread_cond_init(&rt->app_done_cv, NULL) != 0) {
+        pthread_cond_destroy(&rt->cv);
+        pthread_mutex_destroy(&rt->mu);
+        free(rt);
+        return FB_ERR_NOMEM;
+    }
     rt->wake_fd[0] = -1;
     rt->wake_fd[1] = -1;
     if (pipe2(rt->wake_fd, O_NONBLOCK | O_CLOEXEC) != 0) {
+        pthread_cond_destroy(&rt->app_done_cv);
         pthread_cond_destroy(&rt->cv);
         pthread_mutex_destroy(&rt->mu);
         free(rt);
@@ -1218,6 +1258,7 @@ int fb_open(const char *config_path, fb_runtime_t **out)
     int rc = session_build(config_path, &sess, rt->last_error,
                            sizeof(rt->last_error));
     if (rc != FB_OK) {
+        pthread_cond_destroy(&rt->app_done_cv);
         pthread_cond_destroy(&rt->cv);
         pthread_mutex_destroy(&rt->mu);
         close(rt->wake_fd[0]);
@@ -1228,6 +1269,7 @@ int fb_open(const char *config_path, fb_runtime_t **out)
     rc = session_connect(&sess, rt->last_error, sizeof(rt->last_error));
     if (rc != FB_OK) {
         session_teardown(&sess, 0);
+        pthread_cond_destroy(&rt->app_done_cv);
         pthread_cond_destroy(&rt->cv);
         pthread_mutex_destroy(&rt->mu);
         close(rt->wake_fd[0]);
@@ -1253,16 +1295,18 @@ int fb_close(fb_runtime_t *rt)
     }
     rt->thread_stop = 1;
     wake_cycle_thread(rt);
+    pthread_cond_broadcast(&rt->app_done_cv);
     if (rt->thread_on) {
         pthread_join(rt->thread, NULL);
         rt->thread_on = 0;
     }
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     if (rt->have_session) {
         session_teardown(&rt->session, 1);
         rt->have_session = 0;
     }
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
+    pthread_cond_destroy(&rt->app_done_cv);
     pthread_cond_destroy(&rt->cv);
     pthread_mutex_destroy(&rt->mu);
     close(rt->wake_fd[0]);
@@ -1285,17 +1329,17 @@ int fb_reload(fb_runtime_t *rt, const char *config_path)
     fb_session_t neu;
     int rc = session_build(config_path, &neu, err, sizeof(err));
     if (rc != FB_OK) {
-        pthread_mutex_lock(&rt->mu);
+        app_lock(rt);
         rt_set_err(rt, err[0] ? err : "reload validate failed");
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         LOG_ERROR("fb_api", "reload aborted (old session kept): %s",
                   err[0] ? err : fb_strerror(rc));
         return rc;
     }
 
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     if (!rt->have_session || !rt->session.adapter) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         session_teardown(&neu, 0);
         return FB_ERR_STATE;
     }
@@ -1311,7 +1355,7 @@ int fb_reload(fb_runtime_t *rt, const char *config_path)
         int rec = session_connect(&rt->session, rec_err, sizeof(rec_err));
         rt_set_err(rt, err[0] ? err : "reload connect failed");
         resume_locked(rt);
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         session_teardown(&neu, 0);
         LOG_ERROR("fb_api",
                   "reload connect failed (attempted restore old): %s restore=%d",
@@ -1325,7 +1369,7 @@ int fb_reload(fb_runtime_t *rt, const char *config_path)
     snprintf(rt->config_path, sizeof(rt->config_path), "%s", config_path);
     rt->last_error[0] = '\0';
     resume_locked(rt); /* 사이클 스레드는 새 어댑터의 fd 로 다시 대기 */
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
 
     session_teardown(&old, 0);
     LOG_INFO("fb_api", "reload ok generation=%u protocol=%s points=%d",
@@ -1342,15 +1386,15 @@ int fb_read_point(fb_runtime_t *rt, const char *name, fb_value_t *value)
         return FB_ERR_INVAL;
     }
 
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     if (!rt->have_session || !rt->session.adapter ||
         !rt->session.adapter->read_point) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_STATE;
     }
     const fb_point_meta_t *m = find_meta(&rt->session, name);
     if (!m) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_NOENT;
     }
 
@@ -1361,7 +1405,7 @@ int fb_read_point(fb_runtime_t *rt, const char *name, fb_value_t *value)
         int mapped = map_errno(arc);
         rt_set_err(rt, mapped == FB_ERR_NOENT ? "point not found"
                                               : "read_point failed");
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return mapped == FB_ERR_INVAL ? FB_ERR_NOENT : mapped;
     }
 
@@ -1449,7 +1493,7 @@ int fb_read_point(fb_runtime_t *rt, const char *name, fb_value_t *value)
             rc = store_numeric(value, want, x);
         }
     }
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
     return rc;
 }
 
@@ -1462,19 +1506,19 @@ int fb_write_point(fb_runtime_t *rt, const char *name, const fb_value_t *value)
         return FB_ERR_INVAL;
     }
 
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     if (!rt->have_session || !rt->session.adapter ||
         !rt->session.adapter->write_point) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_STATE;
     }
     const fb_point_meta_t *m = find_meta(&rt->session, name);
     if (!m) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_NOENT;
     }
     if (!app_may_write(m->access)) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_PERM;
     }
 
@@ -1568,7 +1612,7 @@ int fb_write_point(fb_runtime_t *rt, const char *name, const fb_value_t *value)
             rt_set_err(rt, "write_point failed");
         }
     }
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
     return rc;
 }
 
@@ -1737,9 +1781,9 @@ int fb_list_points(fb_runtime_t *rt, fb_point_info_t *out, size_t cap,
     if (out && cap == 0) {
         /* allowed: treat as count-only if out is ignored; keep simple */
     }
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     if (!rt->have_session) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_STATE;
     }
     *out_count = (size_t)rt->session.point_count;
@@ -1752,7 +1796,7 @@ int fb_list_points(fb_runtime_t *rt, fb_point_info_t *out, size_t cap,
             fill_point_info(&rt->session.points[i], &out[i]);
         }
     }
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
     return FB_OK;
 }
 
@@ -1761,14 +1805,14 @@ int fb_point_info(fb_runtime_t *rt, const char *name, fb_point_info_t *out)
     if (!rt || !name || !name[0] || !out) {
         return FB_ERR_INVAL;
     }
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     const fb_point_meta_t *m = find_meta(&rt->session, name);
     if (!m) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_NOENT;
     }
     fill_point_info(m, out);
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
     return FB_OK;
 }
 
@@ -1778,9 +1822,9 @@ int fb_health(fb_runtime_t *rt, fb_health_t *out)
         return FB_ERR_INVAL;
     }
     memset(out, 0, sizeof(*out));
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     if (!rt->have_session || !rt->session.adapter) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_STATE;
     }
     out->cycle_ms = rt->session.cfg.cycle_ms;
@@ -1816,7 +1860,7 @@ int fb_health(fb_runtime_t *rt, fb_health_t *out)
         out->reserved[FB_HEALTH_WARN_US] = (uint32_t)warn;
     }
     out->reserved[FB_HEALTH_MAX_DELAY_US] = rt->max_delay_us;
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
     return FB_OK;
 }
 
@@ -1825,13 +1869,13 @@ int fb_poll(fb_runtime_t *rt)
     if (!rt) {
         return FB_ERR_INVAL;
     }
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     if (!rt->have_session) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_STATE;
     }
     int rc = poll_locked(rt);
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
     return rc;
 }
 
@@ -1851,22 +1895,22 @@ int fb_start(fb_runtime_t *rt)
     if (!rt) {
         return FB_ERR_INVAL;
     }
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     if (!rt->have_session) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_STATE;
     }
     if (rt->thread_on) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_STATE;
     }
     rt->thread_stop = 0;
     if (pthread_create(&rt->thread, NULL, cycle_thread_main, rt) != 0) {
-        pthread_mutex_unlock(&rt->mu);
+        app_unlock(rt);
         return FB_ERR_NOMEM;
     }
     rt->thread_on = 1;
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
     return FB_OK;
 }
 
@@ -1875,10 +1919,13 @@ int fb_stop(fb_runtime_t *rt)
     if (!rt) {
         return FB_ERR_INVAL;
     }
+    rt->thread_stop = 1;
+    wake_cycle_thread(rt);
+    pthread_cond_broadcast(&rt->app_done_cv);
     int need_join = 0;
-    pthread_mutex_lock(&rt->mu);
+    app_lock(rt);
     need_join = stop_thread_unlocked_prep(rt);
-    pthread_mutex_unlock(&rt->mu);
+    app_unlock(rt);
     if (need_join) {
         join_thread(rt);
     }

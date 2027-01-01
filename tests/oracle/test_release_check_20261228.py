@@ -258,7 +258,6 @@ def test_one_client_cannot_starve_others(app, proto):
 
 # ---------------------------------------------------------------- A20261228-5 앱 API 가 사이클 스레드에 굶음
 # docs/app_api.md: 앱 읽기/쓰기는 사이클과 동시에 부를 수 있다. 앱은 길어야 진행 중인 poll 하나를 기다리면 된다.
-@known_defect("A20261228-5", "사이클 스레드가 런타임 잠금을 놓자마자 다시 잡아, 앱의 fb_read 가 여러 poll 동안 들어가지 못한다")
 def test_app_read_waits_at_most_about_one_poll(app, plc):
     n, delay = 10, 0.005
     p = plc(delay_s=delay)
