@@ -7,12 +7,9 @@ import struct
 
 import pytest
 
-from conftest import known_defect
 from test_pn_oracle import (  # noqa: F401  (픽스처 재노출)
     A1115_HOLD, APP_BASE_PARAMS, T2_LAYOUT, a1115_connect, a1115_oto, c_sdu, pn_app, rtc1_frames,
 )
-
-WHY = "length 를 생략한 숫자 포인트를 1바이트로 다뤄, 앞 바이트만 나가고 (300 -> 01 00, 5 -> 00 00) 앞 바이트만 읽는다"
 
 
 def _point(access, dtype=None, length=None, **kw):
@@ -33,9 +30,9 @@ def _open(pn_app, point):
 @pytest.mark.parametrize("dtype,length,value,wire", [
     pytest.param("uint16", 2, 300, struct.pack(">H", 300), id="uint16-length2-control"),
     pytest.param("uint8", None, 200, struct.pack(">B", 200), id="uint8-control"),
-    pytest.param("uint16", None, 300, struct.pack(">H", 300), id="uint16-no_length", marks=known_defect("A20261230-1", WHY)),
-    pytest.param("uint32", None, 70000, struct.pack(">I", 70000), id="uint32-no_length", marks=known_defect("A20261230-1", WHY)),
-    pytest.param(None, None, 5, struct.pack(">H", 5), id="no_type-no_length", marks=known_defect("A20261230-1", WHY)),
+    pytest.param("uint16", None, 300, struct.pack(">H", 300), id="uint16-no_length"),
+    pytest.param("uint32", None, 70000, struct.pack(">I", 70000), id="uint32-no_length"),
+    pytest.param(None, None, 5, struct.pack(">H", 5), id="no_type-no_length"),
 ])
 def test_numeric_point_size_on_wire(pn_app, dtype, length, value, wire):
     """앱이 쓴 숫자가 장치 → 컨트롤러 RTC1 의 IO 데이터에 data_type 크기 그대로 나가야 한다."""
@@ -50,7 +47,7 @@ def test_numeric_point_size_on_wire(pn_app, dtype, length, value, wire):
 
 @pytest.mark.parametrize("length", [
     pytest.param(2, id="length2-control"),
-    pytest.param(None, id="no_length", marks=known_defect("A20261230-1", WHY)),
+    pytest.param(None, id="no_length"),
 ])
 def test_numeric_point_size_read_from_controller(pn_app, length):
     """컨트롤러가 쓴 UINT 300 을 앱이 300 으로 읽어야 한다."""

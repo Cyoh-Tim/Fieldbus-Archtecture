@@ -390,12 +390,27 @@ static int parse_points(pn_ctx_t *ctx, const char *points_json)
         snprintf(pt->name, sizeof(pt->name), "%s", name->valuestring);
         snprintf(pt->access, sizeof(pt->access), "%s",
                  cJSON_IsString(access) ? access->valuestring : "read");
-        pt->length = cJSON_IsNumber(length) ? length->valueint : 1;
+        cJSON *plen = cJSON_GetObjectItemCaseSensitive(pn, "length");
+        if (!cJSON_IsNumber(length) && cJSON_IsNumber(plen)) {
+            length = plen;
+        }
         cJSON *dt = cJSON_GetObjectItemCaseSensitive(p, "data_type");
         if (!cJSON_IsString(dt)) {
             dt = cJSON_GetObjectItemCaseSensitive(p, "datatype");
         }
         pt->data_type = pn_parse_dt(cJSON_IsString(dt) ? dt->valuestring : NULL);
+
+        int is_string_or_raw =
+            (pt->data_type == PN_DT_STRING || pt->data_type == PN_DT_RAW);
+        if (is_string_or_raw) {
+            pt->length = cJSON_IsNumber(length) ? length->valueint : 1;
+        } else {
+            if (cJSON_IsNumber(length) && length->valueint > 0) {
+                pt->length = length->valueint;
+            } else {
+                pt->length = pn_type_wire_len(pt->data_type, 0);
+            }
+        }
         cJSON *sc = cJSON_GetObjectItemCaseSensitive(p, "scale");
         if (!cJSON_IsNumber(sc)) {
             sc = cJSON_GetObjectItemCaseSensitive(p, "gain");
