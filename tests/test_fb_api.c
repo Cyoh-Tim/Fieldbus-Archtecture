@@ -1487,6 +1487,161 @@ static void test_stop_before_run(const char *dir)
     fb_close(rt);
 }
 
+struct reload_stop_arg {
+    fb_runtime_t *rt;
+    const char *path;
+    pthread_barrier_t barrier;
+    _Atomic int reload_rc;
+};
+
+static void *reload_worker_fn(void *arg)
+{
+    struct reload_stop_arg *ctx = (struct reload_stop_arg *)arg;
+    pthread_barrier_wait(&ctx->barrier);
+    int rc = fb_reload(ctx->rt, ctx->path);
+    atomic_store(&ctx->reload_rc, rc);
+    return NULL;
+}
+
+static int is_port_connectable(int port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return 0;
+    }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    close(fd);
+    return rc == 0;
+}
+
+/*
+ * A20261228-5: Modbus 서버 역할에서 fb_reload 와 fb_stop 이 동시 실행될 때,
+ * quiesce_locked 가 사이클 스레드의 poll() 복귀를 기다리지 않고 빠져나와
+ * 새 세션 bind 및 복구 bind 가 EADDRINUSE 로 실패하고 포트가 닫힌 채 남는 결함 방지.
+ * reload 와 fb_stop 을 0~105 µs 오프셋으로 겹쳐 500회 반복 실행하여
+ * reload 가 모두 성공하고 포트 접속이 가능한지 검증.
+ */
+static void test_reload_during_stop(const char *dir)
+{
+    int port = 0;
+    int lfd = listen_loopback(&port);
+    if (lfd < 0 || port <= 0) {
+        fprintf(stderr, "FAIL: test_reload_during_stop port\n");
+        g_fail = 1;
+        return;
+    }
+    close(lfd);
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/test_reload_stop.json", dir);
+    char cfg[1024];
+    snprintf(
+        cfg, sizeof(cfg),
+        "{\n"
+        "  \"protocol\": \"modbus_tcp\",\n"
+        "  \"device\": {\"name\": \"reload_stop_dev\", \"role\": \"server\"},\n"
+        "  \"cycle_ms\": 8,\n"
+        "  \"protocol_params\": {\"role\": \"server\", \"ip\": \"127.0.0.1\", \"port\": %d},\n"
+        "  \"points\": [\n"
+        "    {\"name\": \"r\", \"access\": \"read\", \"data_type\": \"uint16\",\n"
+        "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40001}}}\n"
+        "  ]\n"
+        "}\n",
+        port);
+    if (write_file(path, cfg) != 0) {
+        fprintf(stderr, "FAIL: test_reload_during_stop write config\n");
+        g_fail = 1;
+        return;
+    }
+
+    fb_runtime_t *rt = NULL;
+    int rc = fb_open(path, &rt);
+    expect(rc == FB_OK && rt != NULL, "reload_during_stop open");
+    if (rc != FB_OK || !rt) {
+        return;
+    }
+
+    struct reload_stop_arg arg;
+    arg.rt = rt;
+    arg.path = path;
+    if (pthread_barrier_init(&arg.barrier, NULL, 2) != 0) {
+        fprintf(stderr, "FAIL: test_reload_during_stop barrier init\n");
+        g_fail = 1;
+        fb_close(rt);
+        return;
+    }
+
+    int N = 500;
+    int bad_reload = 0;
+    int dead_port = 0;
+    char last_err[FB_ERROR_MSG_MAX] = "";
+
+    for (int i = 0; i < N; i++) {
+        rc = fb_start(rt);
+        if (rc != FB_OK) {
+            fprintf(stderr, "FAIL: fb_start at iter %d: %d\n", i, rc);
+            g_fail = 1;
+            break;
+        }
+        struct timespec ts_prep = {0, 300 * 1000L}; /* 300 us */
+        nanosleep(&ts_prep, NULL);
+
+        atomic_store(&arg.reload_rc, -999);
+        pthread_t t;
+        pthread_create(&t, NULL, reload_worker_fn, &arg);
+
+        pthread_barrier_wait(&arg.barrier);
+        long delay_ns = (long)(i % 8) * 15 * 1000L; /* 0 ~ 105 us */
+        if (delay_ns > 0) {
+            struct timespec ts_delay = {0, delay_ns};
+            nanosleep(&ts_delay, NULL);
+        }
+
+        fb_stop(rt);
+        pthread_join(t, NULL);
+
+        int rrc = atomic_load(&arg.reload_rc);
+        if (rrc != FB_OK) {
+            bad_reload++;
+            if (!last_err[0]) {
+                fb_health_t h;
+                fb_health(rt, &h);
+                snprintf(last_err, sizeof(last_err), "%s", h.last_error);
+            }
+            if (!is_port_connectable(port)) {
+                dead_port++;
+                fb_reload(rt, path);
+            }
+        } else {
+            if (!is_port_connectable(port)) {
+                dead_port++;
+            }
+        }
+    }
+
+    pthread_barrier_destroy(&arg.barrier);
+    printf("[A20261228-5] reload 1회 + fb_stop 1회 겹침 %d번: reload 실패 %d, 그 뒤 포트 닫힘 %d (%s)\n",
+           N, bad_reload, dead_port, last_err[0] ? last_err : "none");
+
+    if (bad_reload > 0) {
+        fprintf(stderr, "FAIL: [A20261228-5] fb_reload 실패 %d / %d (%s)\n",
+                bad_reload, N, last_err);
+        g_fail = 1;
+    }
+    if (dead_port > 0) {
+        fprintf(stderr, "FAIL: [A20261228-5] fb_reload 뒤 포트 닫힘 %d / %d\n",
+                dead_port, N);
+        g_fail = 1;
+    }
+
+    fb_close(rt);
+}
+
 int main(void)
 {
     expect(fb_api_version() == FB_API_VERSION, "version macro/fn");
@@ -1620,6 +1775,7 @@ int main(void)
     test_stop_during_poll(dir);
     test_app_writes_do_not_starve_cycle(dir);
     test_stop_before_run(dir);
+    test_reload_during_stop(dir);
 
     if (g_fail) {
         fprintf(stderr, "test_fb_api: FAILED\n");

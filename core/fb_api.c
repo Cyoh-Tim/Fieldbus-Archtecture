@@ -1054,7 +1054,7 @@ static int event_step(fb_runtime_t *rt, volatile int *stop_flag)
 static void quiesce_locked(fb_runtime_t *rt)
 {
     rt->paused = 1;
-    while (rt->in_wait && !atomic_load(&rt->thread_stop)) {
+    while (rt->in_wait) {
         wake_cycle_thread(rt);
         pthread_cond_wait(&rt->cv, &rt->mu);
     }
