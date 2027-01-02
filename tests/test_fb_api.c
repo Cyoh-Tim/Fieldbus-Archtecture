@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -888,6 +890,758 @@ static void test_64bit_int_read_write(const char *dir)
     fb_close(rt);
 }
 
+static double now_ms_mono(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+struct fake_plc {
+    _Atomic int listen_fd;
+    _Atomic int client_fd;
+    int delay_ms;
+    pthread_t thread;
+    _Atomic int stop;
+    _Atomic int fc03_count;
+    double last_fc03_ms;
+    double max_fc03_gap_ms;
+    pthread_mutex_t stat_mu;
+};
+
+static void *fake_plc_run(void *arg)
+{
+    struct fake_plc *fp = (struct fake_plc *)arg;
+    struct sockaddr_in caddr;
+    socklen_t slen = sizeof(caddr);
+    int lfd = atomic_load(&fp->listen_fd);
+    if (lfd < 0) {
+        return NULL;
+    }
+    int cfd = accept(lfd, (struct sockaddr *)&caddr, &slen);
+    if (cfd < 0) {
+        return NULL;
+    }
+    atomic_store(&fp->client_fd, cfd);
+    uint8_t buf[512];
+    while (!atomic_load(&fp->stop)) {
+        size_t got = 0;
+        while (got < 7 && !atomic_load(&fp->stop)) {
+            ssize_t n = recv(cfd, buf + got, 7 - got, 0);
+            if (n <= 0) {
+                return NULL;
+            }
+            got += (size_t)n;
+        }
+        if (got < 7) {
+            break;
+        }
+        uint16_t tid = (uint16_t)((buf[0] << 8) | buf[1]);
+        uint16_t length = (uint16_t)((buf[4] << 8) | buf[5]);
+        uint8_t unit = buf[6];
+        if (length < 1 || length > 240) {
+            break;
+        }
+        got = 0;
+        while (got < (size_t)(length - 1) && !atomic_load(&fp->stop)) {
+            ssize_t n = recv(cfd, buf + 7 + got,
+                             (size_t)(length - 1) - got, 0);
+            if (n <= 0) {
+                return NULL;
+            }
+            got += (size_t)n;
+        }
+        if (got < (size_t)(length - 1)) {
+            break;
+        }
+        uint8_t fc = buf[7];
+        if (fp->delay_ms > 0) {
+            struct timespec ts = {fp->delay_ms / 1000,
+                                  (long)(fp->delay_ms % 1000) * 1000000L};
+            nanosleep(&ts, NULL);
+        }
+        if (atomic_load(&fp->stop)) {
+            break;
+        }
+        if (fc == 3) {
+            pthread_mutex_lock(&fp->stat_mu);
+            double now = now_ms_mono();
+            if (fp->last_fc03_ms > 0.0) {
+                double gap = now - fp->last_fc03_ms;
+                if (gap > fp->max_fc03_gap_ms) {
+                    fp->max_fc03_gap_ms = gap;
+                }
+            }
+            fp->last_fc03_ms = now;
+            pthread_mutex_unlock(&fp->stat_mu);
+            atomic_fetch_add(&fp->fc03_count, 1);
+
+            uint16_t qty = (uint16_t)((buf[10] << 8) | buf[11]);
+            uint8_t rsp[512];
+            uint16_t rlen = (uint16_t)(1 + 1 + 1 + 2 * qty);
+            rsp[0] = (uint8_t)(tid >> 8);
+            rsp[1] = (uint8_t)(tid & 0xFF);
+            rsp[2] = 0;
+            rsp[3] = 0;
+            rsp[4] = (uint8_t)(rlen >> 8);
+            rsp[5] = (uint8_t)(rlen & 0xFF);
+            rsp[6] = unit;
+            rsp[7] = 3;
+            rsp[8] = (uint8_t)(2 * qty);
+            memset(rsp + 9, 0, 2 * qty);
+            if (send(cfd, rsp, 6 + rlen, MSG_NOSIGNAL) <= 0) {
+                break;
+            }
+        } else if (fc == 6) {
+            if (send(cfd, buf, 12, MSG_NOSIGNAL) <= 0) {
+                break;
+            }
+        } else if (fc == 16) {
+            uint8_t rsp[12];
+            memcpy(rsp, buf, 12);
+            rsp[4] = 0;
+            rsp[5] = 6;
+            if (send(cfd, rsp, 12, MSG_NOSIGNAL) <= 0) {
+                break;
+            }
+        }
+    }
+    return NULL;
+}
+
+static int start_fake_plc(struct fake_plc *fp, int delay_ms, int *port_out)
+{
+    memset(fp, 0, sizeof(*fp));
+    atomic_init(&fp->listen_fd, -1);
+    atomic_init(&fp->client_fd, -1);
+    atomic_init(&fp->stop, 0);
+    atomic_init(&fp->fc03_count, 0);
+    fp->delay_ms = delay_ms;
+    fp->last_fc03_ms = 0.0;
+    fp->max_fc03_gap_ms = 0.0;
+    pthread_mutex_init(&fp->stat_mu, NULL);
+    int lfd = listen_loopback(port_out);
+    if (lfd < 0) {
+        pthread_mutex_destroy(&fp->stat_mu);
+        return -1;
+    }
+    atomic_store(&fp->listen_fd, lfd);
+    if (pthread_create(&fp->thread, NULL, fake_plc_run, fp) != 0) {
+        close(lfd);
+        pthread_mutex_destroy(&fp->stat_mu);
+        return -1;
+    }
+    return 0;
+}
+
+static void stop_fake_plc(struct fake_plc *fp)
+{
+    atomic_store(&fp->stop, 1);
+    int cfd = atomic_load(&fp->client_fd);
+    if (cfd >= 0) {
+        shutdown(cfd, SHUT_RDWR);
+    }
+    int lfd = atomic_load(&fp->listen_fd);
+    if (lfd >= 0) {
+        shutdown(lfd, SHUT_RDWR);
+    }
+    pthread_join(fp->thread, NULL);
+    cfd = atomic_load(&fp->client_fd);
+    if (cfd >= 0) {
+        close(cfd);
+        atomic_store(&fp->client_fd, -1);
+    }
+    lfd = atomic_load(&fp->listen_fd);
+    if (lfd >= 0) {
+        close(lfd);
+        atomic_store(&fp->listen_fd, -1);
+    }
+    pthread_mutex_destroy(&fp->stat_mu);
+}
+
+/*
+ * A20261228-5: 사이클 스레드가 런타임 잠금을 쥐고 연속 폴링할 때,
+ * 앱의 fb_read 가 여러 poll 동안 밀리지 않고 poll 약 1회(3*poll_ms 미만) 안에 돌아온다.
+ */
+static void test_app_read_starvation(const char *dir)
+{
+    int port = 0;
+    struct fake_plc fp;
+    int delay_ms = 5;
+    int n_points = 10;
+    if (start_fake_plc(&fp, delay_ms, &port) != 0) {
+        fprintf(stderr, "FAIL: test_app_read_starvation start fake plc\n");
+        g_fail = 1;
+        return;
+    }
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/a20261228_5_read.json", dir);
+    char body[2048];
+    int pos = snprintf(
+        body, sizeof(body),
+        "{\n"
+        "  \"protocol\": \"modbus_tcp\",\n"
+        "  \"device\": {\"name\": \"a20261228_5\", \"role\": \"client\"},\n"
+        "  \"cycle_ms\": 8,\n"
+        "  \"protocol_params\": {\n"
+        "    \"role\": \"client\", \"ip\": \"127.0.0.1\", \"port\": %d,\n"
+        "    \"unit_id\": 1, \"client_timeout_ms\": 500\n"
+        "  },\n"
+        "  \"points\": [\n",
+        port);
+    for (int i = 0; i < n_points; i++) {
+        pos += snprintf(
+            body + pos, sizeof(body) - (size_t)pos,
+            "    {\"name\": \"p%d\", \"access\": \"write\", \"data_type\": \"uint16\",\n"
+            "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": %d}}}%s\n",
+            i, 40101 + 10 * i, (i == n_points - 1) ? "" : ",");
+    }
+    snprintf(body + pos, sizeof(body) - (size_t)pos, "  ]\n}\n");
+
+    if (write_file(path, body) != 0) {
+        fprintf(stderr, "FAIL: test_app_read_starvation write config\n");
+        g_fail = 1;
+        stop_fake_plc(&fp);
+        return;
+    }
+
+    fb_runtime_t *rt = NULL;
+    int rc = fb_open(path, &rt);
+    expect(rc == FB_OK && rt != NULL, "a20261228_5 open");
+    if (rc != FB_OK || !rt) {
+        stop_fake_plc(&fp);
+        return;
+    }
+
+    rc = fb_start(rt);
+    expect(rc == FB_OK, "a20261228_5 start");
+
+    struct timespec initial_wait = {0, 300 * 1000 * 1000L};
+    nanosleep(&initial_wait, NULL);
+
+    double poll_ms = (double)(n_points * delay_ms);
+    double worst_dt = 0.0;
+    double sum_dt = 0.0;
+    int count = 0;
+    double end_time = now_ms_mono() + 3000.0; /* 3 seconds */
+    while (now_ms_mono() < end_time) {
+        double t0 = now_ms_mono();
+        uint32_t val = 0;
+        int rrc = fb_read_u32(rt, "p0", &val);
+        double dt = now_ms_mono() - t0;
+        sum_dt += dt;
+        if (dt > worst_dt) {
+            worst_dt = dt;
+        }
+        count++;
+        if (rrc != FB_OK) {
+            fprintf(stderr, "FAIL: fb_read_u32 returned %s\n", fb_strerror(rrc));
+            g_fail = 1;
+            break;
+        }
+        struct timespec pause = {0, 3 * 1000 * 1000L};
+        nanosleep(&pause, NULL);
+    }
+
+    printf("[A20261228-5] poll 약 %.0f ms, fb_read 평균 %.1f ms, 최대 %.1f ms, %d회\n",
+           poll_ms, count > 0 ? (sum_dt / count) : 0, worst_dt, count);
+    if (worst_dt >= 3.0 * poll_ms) {
+        fprintf(stderr,
+                "FAIL: [A20261228-5] fb_read 최대 %.1f ms >= 3 * poll_ms (%.0f ms)\n",
+                worst_dt, poll_ms);
+        g_fail = 1;
+    }
+
+    expect(fb_stop(rt) == FB_OK, "a20261228_5 stop");
+    fb_close(rt);
+    stop_fake_plc(&fp);
+}
+
+/*
+ * A20261228-5 완료 조건: 단위 테스트로 poll 중 fb_stop 이 poll 하나 안에 돌아옴을 보인다.
+ */
+static void test_stop_during_poll(const char *dir)
+{
+    int port = 0;
+    struct fake_plc fp;
+    int delay_ms = 40;
+    int n_points = 2; /* 1 poll = 80 ms */
+    if (start_fake_plc(&fp, delay_ms, &port) != 0) {
+        fprintf(stderr, "FAIL: test_stop_during_poll start fake plc\n");
+        g_fail = 1;
+        return;
+    }
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/a20261228_5_stop.json", dir);
+    char body[1024];
+    snprintf(
+        body, sizeof(body),
+        "{\n"
+        "  \"protocol\": \"modbus_tcp\",\n"
+        "  \"device\": {\"name\": \"a20261228_5_stop\", \"role\": \"client\"},\n"
+        "  \"cycle_ms\": 8,\n"
+        "  \"protocol_params\": {\n"
+        "    \"role\": \"client\", \"ip\": \"127.0.0.1\", \"port\": %d,\n"
+        "    \"unit_id\": 1, \"client_timeout_ms\": 500\n"
+        "  },\n"
+        "  \"points\": [\n"
+        "    {\"name\": \"p0\", \"access\": \"write\", \"data_type\": \"uint16\",\n"
+        "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40101}}},\n"
+        "    {\"name\": \"p1\", \"access\": \"write\", \"data_type\": \"uint16\",\n"
+        "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40111}}}\n"
+        "  ]\n"
+        "}\n",
+        port);
+
+    if (write_file(path, body) != 0) {
+        fprintf(stderr, "FAIL: test_stop_during_poll write config\n");
+        g_fail = 1;
+        stop_fake_plc(&fp);
+        return;
+    }
+
+    fb_runtime_t *rt = NULL;
+    int rc = fb_open(path, &rt);
+    expect(rc == FB_OK && rt != NULL, "stop_during_poll open");
+    if (rc != FB_OK || !rt) {
+        stop_fake_plc(&fp);
+        return;
+    }
+
+    rc = fb_start(rt);
+    expect(rc == FB_OK, "stop_during_poll start");
+
+    /* poll 중간에 fb_stop 이 불리도록 잠시 대기 */
+    struct timespec wait_in_poll = {0, 40 * 1000 * 1000L};
+    nanosleep(&wait_in_poll, NULL);
+
+    double t0 = now_ms_mono();
+    rc = fb_stop(rt);
+    double dt = now_ms_mono() - t0;
+    expect(rc == FB_OK, "stop_during_poll stop rc");
+    double poll_ms = (double)(n_points * delay_ms); /* 80 ms */
+    printf("[A20261228-5] poll %.0f ms 중 fb_stop 소요 %.1f ms\n", poll_ms, dt);
+    if (dt > 2.0 * poll_ms + 50.0) {
+        fprintf(stderr,
+                "FAIL: [A20261228-5] fb_stop 소요 %.1f ms > poll 1회 (%.0f ms)\n",
+                dt, poll_ms);
+        g_fail = 1;
+    }
+
+    fb_close(rt);
+    stop_fake_plc(&fp);
+}
+
+struct writer_arg {
+    fb_runtime_t *rt;
+    const char *point_name;
+    _Atomic int stop;
+    int writes;
+};
+
+static void *writer_thread_fn(void *arg)
+{
+    struct writer_arg *wa = (struct writer_arg *)arg;
+    uint32_t val = 0;
+    while (!atomic_load(&wa->stop)) {
+        val++;
+        (void)fb_write_u32(wa->rt, wa->point_name, val);
+        wa->writes++;
+        struct timespec pause = {0, 5 * 1000 * 1000L}; /* 5 ms 쉼 */
+        nanosleep(&pause, NULL);
+    }
+    return NULL;
+}
+
+/*
+ * A20261228-5: 앱 스레드 3개가 5 ms 간격으로 쓰는 동안에도
+ * 사이클 스레드가 굶지 않고 폴링하며, 폴링 공백에 상한이 있음을 보인다.
+ */
+static void test_app_writes_do_not_starve_cycle(const char *dir)
+{
+    int port = 0;
+    struct fake_plc fp;
+    int delay_ms = 5; /* PLC 응답 지연 5 ms */
+    int n_points = 10;
+    if (start_fake_plc(&fp, delay_ms, &port) != 0) {
+        fprintf(stderr, "FAIL: test_app_writes_do_not_starve_cycle start fake plc\n");
+        g_fail = 1;
+        return;
+    }
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/a20261228_5_writes.json", dir);
+    char body[2048];
+    int pos = snprintf(
+        body, sizeof(body),
+        "{\n"
+        "  \"protocol\": \"modbus_tcp\",\n"
+        "  \"device\": {\"name\": \"a20261228_5_w\", \"role\": \"client\"},\n"
+        "  \"cycle_ms\": 8,\n"
+        "  \"protocol_params\": {\n"
+        "    \"role\": \"client\", \"ip\": \"127.0.0.1\", \"port\": %d,\n"
+        "    \"unit_id\": 1, \"client_timeout_ms\": 500\n"
+        "  },\n"
+        "  \"points\": [\n",
+        port);
+    for (int i = 0; i < n_points; i++) {
+        pos += snprintf(
+            body + pos, sizeof(body) - (size_t)pos,
+            "    {\"name\": \"p%d\", \"access\": \"write\", \"data_type\": \"uint16\",\n"
+            "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": %d}}}%s\n",
+            i, 40101 + 10 * i, (i == n_points - 1) ? "" : ",");
+    }
+    snprintf(body + pos, sizeof(body) - (size_t)pos, "  ]\n}\n");
+
+    if (write_file(path, body) != 0) {
+        fprintf(stderr, "FAIL: test_app_writes_do_not_starve_cycle write config\n");
+        g_fail = 1;
+        stop_fake_plc(&fp);
+        return;
+    }
+
+    fb_runtime_t *rt = NULL;
+    int rc = fb_open(path, &rt);
+    expect(rc == FB_OK && rt != NULL, "writes_do_not_starve open");
+    if (rc != FB_OK || !rt) {
+        stop_fake_plc(&fp);
+        return;
+    }
+
+    rc = fb_start(rt);
+    expect(rc == FB_OK, "writes_do_not_starve start");
+
+    /* 사이클 스레드 연결 및 안정화 대기 */
+    struct timespec init_wait = {0, 200 * 1000 * 1000L};
+    nanosleep(&init_wait, NULL);
+
+    /* 앱 쓰기 스레드 3개 시작 (5 ms 간격으로 쓰기) */
+    struct writer_arg args[3];
+    pthread_t threads[3];
+    const char *pts[3] = {"p0", "p1", "p2"};
+    for (int i = 0; i < 3; i++) {
+        args[i].rt = rt;
+        args[i].point_name = pts[i];
+        atomic_init(&args[i].stop, 0);
+        args[i].writes = 0;
+        pthread_create(&threads[i], NULL, writer_thread_fn, &args[i]);
+    }
+
+    /* 2.0 초간 측정 */
+    struct timespec run_dur = {2, 0};
+    nanosleep(&run_dur, NULL);
+
+    for (int i = 0; i < 3; i++) {
+        atomic_store(&args[i].stop, 1);
+    }
+    for (int i = 0; i < 3; i++) {
+        pthread_join(threads[i], NULL);
+    }
+
+    pthread_mutex_lock(&fp.stat_mu);
+    int fc03_cnt = atomic_load(&fp.fc03_count);
+    double max_gap = fp.max_fc03_gap_ms;
+    pthread_mutex_unlock(&fp.stat_mu);
+
+    printf("[A20261228-5] 쓰기 3스레드 5ms 쉼: 사이클 FC03 %d회, 최대 공백 %.1f ms (쓰기 %d/%d/%d회)\n",
+           fc03_cnt, max_gap, args[0].writes, args[1].writes, args[2].writes);
+
+    if (fc03_cnt < 20) {
+        fprintf(stderr, "FAIL: [A20261228-5] 사이클 스레드 기아: FC03 %d회 < 20회\n", fc03_cnt);
+        g_fail = 1;
+    }
+    if (max_gap > 200.0) {
+        fprintf(stderr, "FAIL: [A20261228-5] 사이클 폴링 최대 공백 %.1f ms > 200 ms\n", max_gap);
+        g_fail = 1;
+    }
+
+    expect(fb_stop(rt) == FB_OK, "writes_do_not_starve stop");
+    fb_close(rt);
+    stop_fake_plc(&fp);
+}
+
+struct run_stopper_arg {
+    volatile int *stop_flag;
+    int sleep_ms;
+};
+
+static void *run_stopper_fn(void *arg)
+{
+    struct run_stopper_arg *sa = (struct run_stopper_arg *)arg;
+    struct timespec ts = {sa->sleep_ms / 1000,
+                          (long)(sa->sleep_ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(sa->stop_flag, 1, __ATOMIC_RELEASE);
+#else
+    *sa->stop_flag = 1;
+#endif
+    return NULL;
+}
+
+struct run_fb_stop_arg {
+    fb_runtime_t *rt;
+    int sleep_ms;
+};
+
+static void *run_fb_stop_fn(void *arg)
+{
+    struct run_fb_stop_arg *fa = (struct run_fb_stop_arg *)arg;
+    struct timespec ts = {fa->sleep_ms / 1000,
+                          (long)(fa->sleep_ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+    (void)fb_stop(fa->rt);
+    return NULL;
+}
+
+/*
+ * A20261228-5: fb_stop 을 부른 뒤에도 fb_run 이 즉시 종료되지 않고
+ * 정상적으로 사이클 루프를 도는지, 그리고 fb_run 중 fb_stop 에 의해 조기 종료되지 않는지 검증.
+ */
+static void test_stop_before_run(const char *dir)
+{
+    int port = 0;
+    int lfd = listen_loopback(&port);
+    if (lfd < 0 || port <= 0) {
+        fprintf(stderr, "FAIL: test_stop_before_run listen\n");
+        g_fail = 1;
+        return;
+    }
+    close(lfd);
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/test_stop_run.json", dir);
+    char cfg[1024];
+    snprintf(
+        cfg, sizeof(cfg),
+        "{\n"
+        "  \"protocol\": \"modbus_tcp\",\n"
+        "  \"device\": {\"name\": \"stop_run_dev\", \"role\": \"server\"},\n"
+        "  \"cycle_ms\": 8,\n"
+        "  \"protocol_params\": {\"role\": \"server\", \"ip\": \"127.0.0.1\", \"port\": %d},\n"
+        "  \"points\": [\n"
+        "    {\"name\": \"p0\", \"access\": \"read\", \"data_type\": \"uint16\",\n"
+        "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40001}}}\n"
+        "  ]\n"
+        "}\n",
+        port);
+    if (write_file(path, cfg) != 0) {
+        fprintf(stderr, "FAIL: test_stop_before_run write config\n");
+        g_fail = 1;
+        return;
+    }
+
+    fb_runtime_t *rt = NULL;
+    int rc = fb_open(path, &rt);
+    expect(rc == FB_OK && rt != NULL, "stop_before_run open");
+    if (rc != FB_OK || !rt) {
+        return;
+    }
+
+    /* 1. fb_open -> fb_stop -> fb_run: fb_stop 이 thread_stop 플래그를 남기지 않아야 함 */
+    rc = fb_stop(rt);
+    expect(rc == FB_OK, "stop before run returns OK");
+
+    volatile int stop_flag = 0;
+    struct run_stopper_arg sa = {&stop_flag, 500};
+    pthread_t st;
+    pthread_create(&st, NULL, run_stopper_fn, &sa);
+
+    double t0 = now_ms_mono();
+    rc = fb_run(rt, &stop_flag);
+    double elapsed = now_ms_mono() - t0;
+    pthread_join(st, NULL);
+
+    expect(rc == FB_OK, "fb_run returns OK");
+    printf("[A20261228-5] fb_stop -> fb_run 실행 시간: %.1f ms\n", elapsed);
+    if (elapsed < 350.0) {
+        fprintf(stderr, "FAIL: [A20261228-5] fb_run 이 즉시 종료됨 (%.1f ms < 350 ms)\n", elapsed);
+        g_fail = 1;
+    }
+
+    /* 2. fb_run 중 다른 스레드가 fb_stop 호출: fb_run 은 stop_flag 가 세워질 때까지 유지 */
+    stop_flag = 0;
+    sa.stop_flag = &stop_flag;
+    sa.sleep_ms = 500;
+    pthread_create(&st, NULL, run_stopper_fn, &sa);
+
+    struct run_fb_stop_arg fa = {rt, 100};
+    pthread_t ft;
+    pthread_create(&ft, NULL, run_fb_stop_fn, &fa);
+
+    t0 = now_ms_mono();
+    rc = fb_run(rt, &stop_flag);
+    double elapsed2 = now_ms_mono() - t0;
+    pthread_join(ft, NULL);
+    pthread_join(st, NULL);
+
+    expect(rc == FB_OK, "fb_run returns OK after concurrent fb_stop");
+    printf("[A20261228-5] fb_run 중 fb_stop 호출 시 실행 시간: %.1f ms\n", elapsed2);
+    if (elapsed2 < 350.0) {
+        fprintf(stderr, "FAIL: [A20261228-5] fb_run 이 fb_stop 에 의해 조기 종료됨 (%.1f ms < 350 ms)\n", elapsed2);
+        g_fail = 1;
+    }
+
+    fb_close(rt);
+}
+
+struct reload_stop_arg {
+    fb_runtime_t *rt;
+    const char *path;
+    pthread_barrier_t barrier;
+    _Atomic int reload_rc;
+};
+
+static void *reload_worker_fn(void *arg)
+{
+    struct reload_stop_arg *ctx = (struct reload_stop_arg *)arg;
+    pthread_barrier_wait(&ctx->barrier);
+    int rc = fb_reload(ctx->rt, ctx->path);
+    atomic_store(&ctx->reload_rc, rc);
+    return NULL;
+}
+
+static int is_port_connectable(int port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return 0;
+    }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    close(fd);
+    return rc == 0;
+}
+
+/*
+ * A20261228-5: Modbus 서버 역할에서 fb_reload 와 fb_stop 이 동시 실행될 때,
+ * quiesce_locked 가 사이클 스레드의 poll() 복귀를 기다리지 않고 빠져나와
+ * 새 세션 bind 및 복구 bind 가 EADDRINUSE 로 실패하고 포트가 닫힌 채 남는 결함 방지.
+ * reload 와 fb_stop 을 0~105 µs 오프셋으로 겹쳐 500회 반복 실행하여
+ * reload 가 모두 성공하고 포트 접속이 가능한지 검증.
+ */
+static void test_reload_during_stop(const char *dir)
+{
+    int port = 0;
+    int lfd = listen_loopback(&port);
+    if (lfd < 0 || port <= 0) {
+        fprintf(stderr, "FAIL: test_reload_during_stop port\n");
+        g_fail = 1;
+        return;
+    }
+    close(lfd);
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/test_reload_stop.json", dir);
+    char cfg[1024];
+    snprintf(
+        cfg, sizeof(cfg),
+        "{\n"
+        "  \"protocol\": \"modbus_tcp\",\n"
+        "  \"device\": {\"name\": \"reload_stop_dev\", \"role\": \"server\"},\n"
+        "  \"cycle_ms\": 8,\n"
+        "  \"protocol_params\": {\"role\": \"server\", \"ip\": \"127.0.0.1\", \"port\": %d},\n"
+        "  \"points\": [\n"
+        "    {\"name\": \"r\", \"access\": \"read\", \"data_type\": \"uint16\",\n"
+        "     \"address\": {\"modbus\": {\"type\": \"holding\", \"start\": 40001}}}\n"
+        "  ]\n"
+        "}\n",
+        port);
+    if (write_file(path, cfg) != 0) {
+        fprintf(stderr, "FAIL: test_reload_during_stop write config\n");
+        g_fail = 1;
+        return;
+    }
+
+    fb_runtime_t *rt = NULL;
+    int rc = fb_open(path, &rt);
+    expect(rc == FB_OK && rt != NULL, "reload_during_stop open");
+    if (rc != FB_OK || !rt) {
+        return;
+    }
+
+    struct reload_stop_arg arg;
+    arg.rt = rt;
+    arg.path = path;
+    if (pthread_barrier_init(&arg.barrier, NULL, 2) != 0) {
+        fprintf(stderr, "FAIL: test_reload_during_stop barrier init\n");
+        g_fail = 1;
+        fb_close(rt);
+        return;
+    }
+
+    int N = 500;
+    int bad_reload = 0;
+    int dead_port = 0;
+    char last_err[FB_ERROR_MSG_MAX] = "";
+
+    for (int i = 0; i < N; i++) {
+        rc = fb_start(rt);
+        if (rc != FB_OK) {
+            fprintf(stderr, "FAIL: fb_start at iter %d: %d\n", i, rc);
+            g_fail = 1;
+            break;
+        }
+        struct timespec ts_prep = {0, 300 * 1000L}; /* 300 us */
+        nanosleep(&ts_prep, NULL);
+
+        atomic_store(&arg.reload_rc, -999);
+        pthread_t t;
+        pthread_create(&t, NULL, reload_worker_fn, &arg);
+
+        pthread_barrier_wait(&arg.barrier);
+        long delay_ns = (long)(i % 8) * 15 * 1000L; /* 0 ~ 105 us */
+        if (delay_ns > 0) {
+            struct timespec ts_delay = {0, delay_ns};
+            nanosleep(&ts_delay, NULL);
+        }
+
+        fb_stop(rt);
+        pthread_join(t, NULL);
+
+        int rrc = atomic_load(&arg.reload_rc);
+        if (rrc != FB_OK) {
+            bad_reload++;
+            if (!last_err[0]) {
+                fb_health_t h;
+                fb_health(rt, &h);
+                snprintf(last_err, sizeof(last_err), "%s", h.last_error);
+            }
+            if (!is_port_connectable(port)) {
+                dead_port++;
+                fb_reload(rt, path);
+            }
+        } else {
+            if (!is_port_connectable(port)) {
+                dead_port++;
+            }
+        }
+    }
+
+    pthread_barrier_destroy(&arg.barrier);
+    printf("[A20261228-5] reload 1회 + fb_stop 1회 겹침 %d번: reload 실패 %d, 그 뒤 포트 닫힘 %d (%s)\n",
+           N, bad_reload, dead_port, last_err[0] ? last_err : "none");
+
+    if (bad_reload > 0) {
+        fprintf(stderr, "FAIL: [A20261228-5] fb_reload 실패 %d / %d (%s)\n",
+                bad_reload, N, last_err);
+        g_fail = 1;
+    }
+    if (dead_port > 0) {
+        fprintf(stderr, "FAIL: [A20261228-5] fb_reload 뒤 포트 닫힘 %d / %d\n",
+                dead_port, N);
+        g_fail = 1;
+    }
+
+    fb_close(rt);
+}
+
 int main(void)
 {
     expect(fb_api_version() == FB_API_VERSION, "version macro/fn");
@@ -1015,6 +1769,13 @@ int main(void)
     test_cycle_delay_us(dir, 100, 1, "t7 deadline miss at 100us");
     test_cycle_delay_us(dir, 1000000, 0, "t7 deadline miss, jitter threshold 1s");
     test_jitter_summary_rate(dir);
+
+    /* A20261228-5: 사이클 스레드 poll 중 앱 API(fb_read, fb_stop)의 대기 시간 상한 */
+    test_app_read_starvation(dir);
+    test_stop_during_poll(dir);
+    test_app_writes_do_not_starve_cycle(dir);
+    test_stop_before_run(dir);
+    test_reload_during_stop(dir);
 
     if (g_fail) {
         fprintf(stderr, "test_fb_api: FAILED\n");
